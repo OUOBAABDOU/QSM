@@ -1,0 +1,351 @@
+import 'package:flutter/material.dart';
+
+import '../data/stock_repository.dart';
+import '../models/stock_movement.dart';
+import '../widgets/save_dialog.dart';
+
+typedef _StockData = ({
+  List<Map<String, Object?>> balances,
+  List<Map<String, Object?>> products,
+  List<Map<String, Object?>> locations,
+  List<StockMovement> history,
+});
+
+enum _Movement {
+  receipt('Entrée de stock'),
+  issue('Sortie de stock'),
+  transfer('Transfert de stock');
+
+  const _Movement(this.label);
+  final String label;
+}
+
+class StockScreen extends StatefulWidget {
+  const StockScreen({super.key});
+
+  @override
+  State<StockScreen> createState() => _StockScreenState();
+}
+
+class _StockScreenState extends State<StockScreen> {
+  final _repository = StockRepository();
+  String? _historyProduct;
+  String? _historyLocation;
+  late Future<_StockData> _data = _load();
+
+  Future<_StockData> _load() async {
+    final (balances, products, locations, history) = await (
+      _repository.balances(),
+      _repository.products(),
+      _repository.locations(),
+      _repository.history(
+          productId: _historyProduct, locationId: _historyLocation),
+    ).wait;
+    return (
+      balances: balances,
+      products: products,
+      locations: locations,
+      history: history
+    );
+  }
+
+  Future<void> _record(_Movement movement, _StockData data) async {
+    var product = data.products.first['id'] as String;
+    var from = data.locations.first['id'] as String;
+    var to = data.locations.last['id'] as String;
+    var quantity = 1.0;
+    String? reference;
+    String? note;
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => SaveDialog(
+        permission: 'stock.adjust',
+        title: movement.label,
+        submitLabel: 'Valider',
+        onSave: () => switch (movement) {
+          _Movement.receipt => _repository.receive(
+              productId: product,
+              locationId: from,
+              quantity: quantity,
+              reference: reference,
+              note: note,
+            ),
+          _Movement.issue => _repository.issue(
+              productId: product,
+              locationId: from,
+              quantity: quantity,
+              reference: reference,
+              note: note,
+            ),
+          _Movement.transfer => _repository.transfer(
+              productId: product,
+              fromLocationId: from,
+              toLocationId: to,
+              quantity: quantity,
+              reference: reference,
+              note: note,
+            ),
+        },
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 12,
+          children: [
+            _selection(
+              'Produit',
+              product,
+              data.products,
+              _productLabel,
+              (value) => product = value,
+            ),
+            _selection(
+              movement == _Movement.receipt
+                  ? 'Lieu de réception'
+                  : 'Lieu de départ',
+              from,
+              data.locations,
+              _locationLabel,
+              (value) => from = value,
+            ),
+            if (movement == _Movement.transfer)
+              _selection(
+                'Lieu d’arrivée',
+                to,
+                data.locations,
+                _locationLabel,
+                (value) => to = value,
+              ),
+            TextFormField(
+              initialValue: '1',
+              decoration: const InputDecoration(labelText: 'Quantité'),
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              validator: positiveQuantity,
+              onSaved: (value) => quantity = parseDecimal(value)!,
+            ),
+            TextFormField(
+              decoration:
+                  const InputDecoration(labelText: 'Référence (facultative)'),
+              onSaved: (value) => reference = value?.trim(),
+            ),
+            TextFormField(
+              decoration:
+                  const InputDecoration(labelText: 'Note (facultative)'),
+              onSaved: (value) => note = value?.trim(),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (mounted && saved == true) {
+      setState(() {
+        _data = _load();
+      });
+    }
+  }
+
+  String _productLabel(Map<String, Object?> product) =>
+      "${product['sku']} · ${product['name']}";
+
+  String _locationLabel(Map<String, Object?> location) =>
+      location['name'] as String;
+
+  Widget _selection(
+    String label,
+    String initial,
+    List<Map<String, Object?>> rows,
+    String Function(Map<String, Object?>) labelFor,
+    ValueChanged<String> onSaved,
+  ) {
+    return DropdownButtonFormField<String>(
+      initialValue: initial,
+      isExpanded: true,
+      decoration: InputDecoration(labelText: label),
+      items: rows
+          .map((row) => DropdownMenuItem(
+                value: row['id'] as String,
+                child: Text(labelFor(row), overflow: TextOverflow.ellipsis),
+              ))
+          .toList(),
+      onChanged: (_) {},
+      onSaved: (value) => onSaved(value!),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return DefaultTabController(
+      length: 2,
+      child: FutureBuilder<_StockData>(
+        future: _data,
+        builder: (context, snapshot) {
+          final data = snapshot.data;
+          return Scaffold(
+            appBar: AppBar(
+              title: const Text('Gestion des stocks'),
+              actions: [
+                PopupMenuButton<_Movement>(
+                  enabled: data != null &&
+                      data.products.isNotEmpty &&
+                      data.locations.isNotEmpty,
+                  tooltip: 'Nouveau mouvement',
+                  onSelected: (movement) => _record(movement, data!),
+                  itemBuilder: (_) => _Movement.values
+                      .map((movement) => PopupMenuItem(
+                            value: movement,
+                            enabled: movement != _Movement.transfer ||
+                                (data?.locations.length ?? 0) >= 2,
+                            child: Text(movement.label),
+                          ))
+                      .toList(),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 16),
+                    child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: 6,
+                        children: [
+                          Icon(Icons.add),
+                          Text('Nouveau mouvement'),
+                        ]),
+                  ),
+                ),
+              ],
+              bottom: const TabBar(
+                  tabs: [Tab(text: 'État du stock'), Tab(text: 'Historique')]),
+            ),
+            body: snapshot.hasError
+                ? Center(
+                    child: Text('Chargement impossible. ${snapshot.error}'))
+                : data == null
+                    ? const Center(child: CircularProgressIndicator())
+                    : TabBarView(
+                        children: [_balances(data.balances), _history(data)]),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _balances(List<Map<String, Object?>> rows) {
+    if (rows.isEmpty)
+      return const Center(
+          child:
+              Text('Créez un produit dans le catalogue pour gérer son stock.'));
+    return SingleChildScrollView(
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: DataTable(
+          columns: const [
+            DataColumn(label: Text('Référence')),
+            DataColumn(label: Text('Produit')),
+            DataColumn(label: Text('Emplacement')),
+            DataColumn(label: Text('Quantité'), numeric: true),
+            DataColumn(label: Text('Seuil'), numeric: true),
+            DataColumn(label: Text('Alerte')),
+          ],
+          rows: rows.map((row) {
+            final quantity = row['quantity'] as num;
+            final minimum = row['min_stock'] as num;
+            return DataRow(cells: [
+              DataCell(Text(row['sku'] as String)),
+              DataCell(Text(row['name'] as String)),
+              DataCell(Text(row['location_name'] as String)),
+              DataCell(Text("${quantityText(quantity)} ${row['unit']}")),
+              DataCell(Text(quantityText(minimum))),
+              DataCell(Text(quantity <= minimum ? 'Stock bas' : 'OK')),
+            ]);
+          }).toList(),
+        ),
+      ),
+    );
+  }
+
+  Widget _history(_StockData data) {
+    return Column(children: [
+      Padding(
+        padding: const EdgeInsets.all(16),
+        child: Wrap(spacing: 20, runSpacing: 8, children: [
+          _filter(
+              'Tous les produits',
+              _historyProduct,
+              data.products,
+              _productLabel,
+              (value) => setState(() {
+                    _historyProduct = value;
+                    _data = _load();
+                  })),
+          _filter(
+              'Tous les emplacements',
+              _historyLocation,
+              data.locations,
+              _locationLabel,
+              (value) => setState(() {
+                    _historyLocation = value;
+                    _data = _load();
+                  })),
+        ]),
+      ),
+      Expanded(
+        child: data.history.isEmpty
+            ? const Center(child: Text('Aucun mouvement à afficher.'))
+            : ListView.separated(
+                itemCount: data.history.length,
+                separatorBuilder: (context, index) => const Divider(height: 1),
+                itemBuilder: (_, index) {
+                  final movement = data.history[index];
+                  final type = switch (movement.type) {
+                    'RECEIPT' => 'Entrée',
+                    'ISSUE' => 'Sortie',
+                    'TRANSFER_IN' => 'Transfert reçu',
+                    'TRANSFER_OUT' => 'Transfert envoyé',
+                    'OPENING' => 'Ouverture',
+                    'ADJUSTMENT_IN' => 'Ajustement positif',
+                    'ADJUSTMENT_OUT' => 'Ajustement négatif',
+                    _ => movement.type,
+                  };
+                  final details = [
+                    type,
+                    movement.fromLocation,
+                    movement.toLocation,
+                    movement.reference,
+                    movement.note,
+                    movement.createdAt.split('T').first,
+                  ]
+                      .whereType<String>()
+                      .where((value) => value.isNotEmpty)
+                      .join(' · ');
+                  return ListTile(
+                    title: Text('${movement.sku} · ${movement.productName}'),
+                    subtitle: Text(details),
+                    trailing: Text(quantityText(movement.quantity)),
+                  );
+                },
+              ),
+      ),
+    ]);
+  }
+
+  Widget _filter(
+    String allLabel,
+    String? value,
+    List<Map<String, Object?>> rows,
+    String Function(Map<String, Object?>) labelFor,
+    ValueChanged<String?> onChanged,
+  ) {
+    return SizedBox(
+      width: 245,
+      child: DropdownButton<String>(
+        isExpanded: true,
+        value: value ?? '',
+        onChanged: (selection) => onChanged(selection == '' ? null : selection),
+        items: [
+          DropdownMenuItem(value: '', child: Text(allLabel)),
+          ...rows.map((row) => DropdownMenuItem(
+                value: row['id'] as String,
+                child: Text(labelFor(row), overflow: TextOverflow.ellipsis),
+              )),
+        ],
+      ),
+    );
+  }
+}
