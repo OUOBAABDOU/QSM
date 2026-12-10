@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../data/app_database.dart';
+import '../data/product_units_repository.dart';
 import '../data/purchase_repository.dart';
 import '../data/stock_repository.dart';
 import '../data/supplier_returns_repository.dart';
+import '../models/product_unit.dart';
 import '../widgets/purchase_forms.dart';
 import '../widgets/save_dialog.dart';
 import '../widgets/session_scope.dart';
@@ -15,6 +17,7 @@ typedef _PurchaseData = ({
   List<Map<String, Object?>> suppliers,
   List<Map<String, Object?>> products,
   List<Map<String, Object?>> locations,
+  Map<String, List<ProductUnit>> conversions,
 });
 
 class PurchaseScreen extends StatefulWidget {
@@ -32,17 +35,19 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
   late Future<_PurchaseData> _data = _load();
 
   Future<_PurchaseData> _load() async {
-    final (orders, suppliers, products, locations) = await (
+    final (orders, suppliers, products, locations, conversions) = await (
       _repository.purchaseOrders(),
       _repository.suppliers(),
       _stock.products(),
       _stock.locations(),
+      ProductUnitsRepository(_repository.db).byProduct(),
     ).wait;
     return (
       orders: orders,
       suppliers: suppliers,
       products: products,
-      locations: locations
+      locations: locations,
+      conversions: conversions,
     );
   }
 
@@ -94,16 +99,19 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
                       when notes.isNotEmpty)
                     Text(notes),
                   const Divider(),
-                  for (final line in lines)
+                  for (final (line, unit) in lines
+                      .map((line) => (line, OrderLineUnit.fromRow(line))))
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text("${line['sku']} · ${line['product_name']}"),
                       subtitle: Text(
-                        "${quantityText(line['quantity_received'] as num)} sur "
-                        "${quantityText(line['quantity_ordered'] as num)} ${line['unit']} reçus",
+                        "${quantityText(unit.displayQuantity(line['quantity_received'] as num))} sur "
+                        "${quantityText(unit.enteredQuantity ?? line['quantity_ordered'] as num)} ${unit.name} reçus",
                       ),
-                      trailing:
-                          Text((line['unit_cost'] as num).toStringAsFixed(2)),
+                      trailing: Text(
+                        (unit.enteredUnitPrice ?? line['unit_cost'] as num)
+                            .toStringAsFixed(2),
+                      ),
                     ),
                   if (receipts.isNotEmpty) ...[
                     const Divider(),
@@ -223,6 +231,7 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
                           suppliers: data.suppliers,
                           products: data.products,
                           locations: data.locations,
+                          conversions: data.conversions,
                         ))
                     : null,
                 icon: const Icon(Icons.add),

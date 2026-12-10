@@ -96,6 +96,7 @@ class ContactsRepository {
     String? email,
     String? address,
     String? notes,
+    Transaction? transaction,
   }) async {
     if (code.trim().isEmpty ||
         name.trim().isEmpty ||
@@ -104,7 +105,7 @@ class ContactsRepository {
         !{'PERSON', 'COMPANY'}.contains(type)) {
       throw ArgumentError('Code, nom et rôle du contact obligatoires.');
     }
-    return _db.transaction((txn) async {
+    return inTransaction(transaction ?? _db, (txn) async {
       await session.check('contacts.manage', executor: txn);
       final id = _uuid.v4();
       final now = utcNow();

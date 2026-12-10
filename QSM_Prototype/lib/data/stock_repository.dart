@@ -20,16 +20,26 @@ class StockRepository {
       balanceIn(_db, productId, locationId);
 
   Future<List<Map<String, Object?>>> balances() async => _db.rawQuery('''
-    SELECT p.id AS product_id, p.sku, p.name, p.unit,
-      COALESCE(r.minimum_quantity, p.min_stock) AS min_stock, r.maximum_quantity AS max_stock,
-      l.id AS location_id, l.name AS location_name,
-      COALESCE(SUM(CASE WHEN m.to_location_id = l.id THEN m.quantity ELSE 0 END -
-                   CASE WHEN m.from_location_id = l.id THEN m.quantity ELSE 0 END), 0) AS quantity
-    FROM products p CROSS JOIN stock_locations l
-    LEFT JOIN stock_movements m ON m.product_id = p.id
-    LEFT JOIN stock_alert_rules r ON r.product_id = p.id AND r.location_id = l.id
-    WHERE p.active = 1 AND l.active = 1
-    GROUP BY p.id, l.id ORDER BY p.name, l.name
+    WITH reserved AS (
+      SELECT product_id, location_id, SUM(quantity) AS quantity
+      FROM sale_reserved_stock GROUP BY product_id, location_id
+    ), balances AS (
+      SELECT p.id AS product_id, p.sku, p.name, p.unit,
+        COALESCE(r.minimum_quantity, p.min_stock) AS min_stock, r.maximum_quantity AS max_stock,
+        l.id AS location_id, l.name AS location_name,
+        COALESCE(SUM(CASE WHEN m.to_location_id = l.id THEN m.quantity ELSE 0 END -
+                     CASE WHEN m.from_location_id = l.id THEN m.quantity ELSE 0 END), 0) AS quantity,
+        COALESCE(s.quantity, 0) AS reserved_quantity
+      FROM products p CROSS JOIN stock_locations l
+      LEFT JOIN stock_movements m ON m.product_id = p.id
+        AND (m.from_location_id = l.id OR m.to_location_id = l.id)
+      LEFT JOIN stock_alert_rules r ON r.product_id = p.id AND r.location_id = l.id
+      LEFT JOIN reserved s ON s.product_id = p.id AND s.location_id = l.id
+      WHERE p.active = 1 AND l.active = 1
+      GROUP BY p.id, l.id
+    )
+    SELECT *, MAX(0, quantity - reserved_quantity) AS available_quantity
+    FROM balances ORDER BY name, location_name
   ''');
 
   Future<void> receive(

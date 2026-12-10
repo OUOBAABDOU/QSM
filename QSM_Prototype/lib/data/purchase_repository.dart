@@ -3,6 +3,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/purchase_line_input.dart';
 import 'operation_transaction.dart';
+import 'product_units_repository.dart';
 import 'purchase_audit.dart';
 import 'security_repository.dart';
 import 'stock_ledger.dart';
@@ -147,7 +148,8 @@ class PurchaseRepository {
                 line.quantity,
                 line.unitCost,
                 line.taxRate,
-                line.note
+                line.note,
+                if (line.conversionId != null) line.conversionId,
               ])
           .toList()
     ], (txn) async {
@@ -173,16 +175,24 @@ class PurchaseRepository {
         'created_at': now,
         'updated_at': now,
       });
+      final units = ProductUnitsRepository(txn);
       for (final line in lines) {
+        final stock = await units.forLine(
+          productId: line.productId,
+          quantity: line.quantity,
+          unitPrice: line.unitCost,
+          conversionId: line.conversionId,
+        );
         await txn.insert('purchase_order_lines', {
           'id': _id(),
           'purchase_order_id': orderId,
           'product_id': line.productId,
-          'quantity_ordered': line.quantity,
+          'quantity_ordered': stock.quantity,
           'quantity_received': 0,
-          'unit_cost': line.unitCost,
+          'unit_cost': stock.unitPrice,
           'tax_rate': line.taxRate,
           'note': line.note,
+          ...stock.snapshot,
         });
       }
       await recordPurchaseEvent(txn, 'PURCHASE_ORDER', orderId, 'CREATED',
@@ -217,12 +227,14 @@ class PurchaseRepository {
 
   /// Réceptionne un lot de lignes. Chaque élément de [quantities] associe
   /// l'identifiant de ligne d'achat à la quantité reçue lors de cette réception.
+  /// Par défaut les quantités sont exprimées dans l’unité de stock.
   /// Tout est validé et écrit dans une seule transaction SQLite.
   Future<String> receivePurchase({
     required String purchaseOrderId,
     required String receiptNumber,
     required String locationId,
     required Map<String, double> quantities,
+    bool quantitiesInOrderUnits = false,
     String? note,
     String? receivedBy,
     Map<String, String>? lineNotes,
@@ -249,7 +261,8 @@ class PurchaseRepository {
       note,
       receivedBy,
       lineNotes,
-      lotIds
+      lotIds,
+      if (quantitiesInOrderUnits) true,
     ], (txn) async {
       final orderRows = await txn.query(
         'purchase_orders',
@@ -297,14 +310,20 @@ class PurchaseRepository {
         final ordered = (line['quantity_ordered'] as num).toDouble();
         final alreadyReceived = (line['quantity_received'] as num).toDouble();
         final remaining = ordered - alreadyReceived;
+        final requested = quantitiesInOrderUnits
+            ? entry.value * ((line['stock_factor'] as num?) ?? 1)
+            : entry.value;
+        if (!requested.isFinite || requested <= 0) {
+          throw ArgumentError('La quantité reçue convertie est invalide.');
+        }
         // Absorb rounding of decimal inputs without recording surplus stock.
         final completesLine =
-            (entry.value - remaining).abs() <= remaining * 1e-12;
-        if (remaining <= 0 || (entry.value > remaining && !completesLine)) {
+            (requested - remaining).abs() <= remaining * 1e-12;
+        if (remaining <= 0 || (requested > remaining && !completesLine)) {
           throw StateError(
               'La quantité reçue dépasse le reliquat de la commande.');
         }
-        final quantity = completesLine ? remaining : entry.value;
+        final quantity = completesLine ? remaining : requested;
         final movementId = await StockLedger.deposit(txn,
             productId: line['product_id'] as String,
             locationId: locationId,

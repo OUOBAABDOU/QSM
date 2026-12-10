@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
 import '../data/purchase_repository.dart';
+import '../models/product_unit.dart';
 import '../models/purchase_line_input.dart';
+import 'product_unit_picker.dart';
 import 'save_dialog.dart';
 import 'session_scope.dart';
 import 'workflow_widgets.dart';
@@ -79,12 +81,14 @@ class PurchaseOrderForm extends StatefulWidget {
     required this.suppliers,
     required this.products,
     required this.locations,
+    this.conversions = const {},
   });
 
   final PurchaseRepository repository;
   final List<Map<String, Object?>> suppliers;
   final List<Map<String, Object?>> products;
   final List<Map<String, Object?>> locations;
+  final Map<String, List<ProductUnit>> conversions;
 
   @override
   State<PurchaseOrderForm> createState() => _PurchaseOrderFormState();
@@ -94,6 +98,7 @@ class _OrderLineDraft {
   _OrderLineDraft(this.product);
 
   String? product;
+  ProductUnit? unit;
   double quantity = 1;
   double cost = 0;
   double tax = 0;
@@ -131,6 +136,7 @@ class _PurchaseOrderFormState extends State<PurchaseOrderForm> {
                     productId: line.product!,
                     quantity: line.quantity,
                     unitCost: line.cost,
+                    conversionId: line.unit?.id,
                     taxRate: line.tax,
                   ))
               .toList(),
@@ -206,7 +212,10 @@ class _PurchaseOrderFormState extends State<PurchaseOrderForm> {
                               overflow: TextOverflow.ellipsis),
                         ))
                     .toList(),
-                onChanged: (value) => line.product = value,
+                onChanged: (value) => setState(() {
+                  line.product = value;
+                  line.unit = null;
+                }),
                 validator: (value) =>
                     value == null ? 'Sélectionner un produit' : null,
                 onSaved: (value) => line.product = value,
@@ -220,6 +229,17 @@ class _PurchaseOrderFormState extends State<PurchaseOrderForm> {
               ),
           ],
         ),
+        if (widget.conversions[line.product] case final units?
+            when units.isNotEmpty)
+          ProductUnitPicker(
+            key: ValueKey(line.product),
+            label: 'Unité d’achat',
+            stockUnit: widget.products.firstWhere(
+                (product) => product['id'] == line.product)['unit'] as String,
+            units: units,
+            selected: line.unit,
+            onChanged: (unit) => setState(() => line.unit = unit),
+          ),
         Row(
           spacing: 12,
           children: [
@@ -237,7 +257,12 @@ class _PurchaseOrderFormState extends State<PurchaseOrderForm> {
             Expanded(
               child: TextFormField(
                 initialValue: '0',
-                decoration: const InputDecoration(labelText: 'Coût unitaire'),
+                decoration: InputDecoration(
+                  labelText: 'Coût unitaire',
+                  helperText:
+                      line.unit == null ? null : 'Pour 1 ${line.unit!.name}',
+                  helperMaxLines: 2,
+                ),
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
                 validator: (value) {
@@ -301,6 +326,7 @@ class PurchaseReceiptForm extends StatelessWidget {
           receiptNumber: reference,
           locationId: location,
           quantities: quantities,
+          quantitiesInOrderUnits: true,
           note: note,
           receivedBy: receiver,
           lotIds: lotIds,
@@ -337,12 +363,13 @@ class PurchaseReceiptForm extends StatelessWidget {
               (value) => receiver = nonEmpty(value)),
           const Text(
               'Indiquez les quantités reçues. Laissez les autres lignes vides.'),
-          for (final line in lines)
+          for (final (line, unit)
+              in lines.map((line) => (line, OrderLineUnit.fromRow(line))))
             TextFormField(
               decoration: InputDecoration(
                 labelText: line['product_name'] as String,
                 helperText:
-                    "Reste ${quantityText(remainingQuantity(line))} ${line['unit']} à recevoir",
+                    "Reste ${quantityText(unit.displayQuantity(remainingQuantity(line)))} ${unit.name} à recevoir",
               ),
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),

@@ -7,10 +7,11 @@ import '../widgets/save_dialog.dart';
 
 class SignInScreen extends StatefulWidget {
   const SignInScreen(
-      {super.key, required this.security, required this.onLogin});
+      {super.key, required this.security, required this.onLogin, this.notice});
 
   final SecurityRepository security;
   final ValueChanged<QsmSession> onLogin;
+  final String? notice;
 
   @override
   State<SignInScreen> createState() => _SignInScreenState();
@@ -91,9 +92,26 @@ class _SignInScreenState extends State<SignInScreen> {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           spacing: 14,
                           children: [
-                            Text('QSM 1.6',
-                                style:
-                                    Theme.of(context).textTheme.headlineMedium),
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
+                              spacing: 6,
+                              children: [
+                                Image.asset(
+                                  'assets/branding/qsm_logo.png',
+                                  width: 128,
+                                  height: 120,
+                                  fit: BoxFit.contain,
+                                  semanticLabel:
+                                      'QSM, Quincaillerie Stock Manager',
+                                ),
+                                Text('Version 1.12',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelMedium),
+                              ],
+                            ),
+                            if (widget.notice case final String notice)
+                              Text(notice),
                             Text(
                                 setup
                                     ? 'Créer le compte propriétaire'

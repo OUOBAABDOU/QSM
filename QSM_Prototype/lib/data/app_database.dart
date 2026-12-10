@@ -3,10 +3,14 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../imports/import_model.dart';
 import 'cash_database_migration.dart';
 import 'contacts_migration.dart';
 import 'delivery_database_migration.dart';
+import 'local_backup_repository.dart';
+import 'local_documents_migration.dart';
 import 'operations_migrations.dart';
+import 'product_units_migration.dart';
 import 'purchase_database_migration.dart';
 import 'sales_database_migration.dart';
 import 'security_migration.dart';
@@ -16,8 +20,22 @@ import 'supplier_billing_migration.dart';
 class AppDatabase {
   AppDatabase._();
   static final AppDatabase instance = AppDatabase._();
-  static const schemaVersion = 16;
+  static const schemaVersion = 21;
   Database? _db;
+
+  bool get isOpen => _db?.isOpen ?? false;
+
+  Future<void> restore(PreparedLocalBackup backup) async {
+    final current = db;
+    final path = current.path;
+    await current.close();
+    _db = null;
+    try {
+      await backup.restoreInto(path);
+    } finally {
+      await initialize();
+    }
+  }
 
   Future<void> initialize({int version = schemaVersion}) async {
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
@@ -120,6 +138,37 @@ class AppDatabase {
     if (oldVersion < 14 && newVersion >= 14) await migratePos(db);
     if (oldVersion < 15 && newVersion >= 15) await migrateExpenses(db);
     if (oldVersion < 16 && newVersion >= 16) await migrateInventory(db);
+    if (oldVersion < 17 && newVersion >= 17) await migrateLocalDocuments(db);
+    if (oldVersion < 18 && newVersion >= 18) {
+      await db.insert('qsm_permissions', {
+        'code': manageImportsPermission,
+        'label': 'Importer des données Excel et CSV',
+      });
+      for (final role in ['OWNER', 'MANAGER']) {
+        await db.insert('qsm_role_permissions', {
+          'role_id': role,
+          'permission_code': manageImportsPermission,
+        });
+      }
+    }
+    if (oldVersion < 19 && newVersion >= 19) await migrateProductUnits(db);
+    if (oldVersion < 20 && newVersion >= 20) {
+      await db.execute('''
+        ALTER TABLE products ADD COLUMN wholesale_price REAL
+        CHECK(wholesale_price >= 0)
+      ''');
+      await db.execute('''
+        ALTER TABLE products ADD COLUMN professional_price REAL
+        CHECK(professional_price >= 0)
+      ''');
+      await db.execute('''
+        ALTER TABLE sales_documents ADD COLUMN pricing_tier TEXT
+        CHECK(pricing_tier IN ('RETAIL', 'WHOLESALE', 'PROFESSIONAL'))
+      ''');
+    }
+    if (oldVersion < 21 && newVersion >= 21) {
+      await SalesDatabaseMigration.migrateV20ToV21(db);
+    }
   }
 
   static Future<void> _createStockTables(DatabaseExecutor db) async {

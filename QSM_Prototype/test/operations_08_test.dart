@@ -20,6 +20,7 @@ import 'package:qsm/models/cash_payment_input.dart';
 import 'package:qsm/models/delivery_line_input.dart';
 import 'package:qsm/models/purchase_line_input.dart';
 import 'package:qsm/models/sale_line_input.dart';
+import 'package:qsm/models/sale_tariff.dart';
 import 'package:qsm/models/site_material_input.dart';
 import 'package:qsm/models/supplier_invoice_line_input.dart';
 import 'package:sqflite/sqflite.dart';
@@ -352,7 +353,8 @@ void main() {
     expect(await StockRepository().balance(product, _warehouse), 4);
   });
 
-  testWidgets('Vente et encaissement depuis les écrans QSM', (tester) async {
+  testWidgets('Tarifs, conversion et encaissement depuis les écrans QSM',
+      (tester) async {
     await tester.runAsync(() async {
       await open();
       await _product(opening: 2);
@@ -363,12 +365,55 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     await tester.pumpWidget(const QsmApp(initialScreen: HomeScreen()));
     await _ready(tester, find.text('QSM-CIM'));
+    await _tap(tester, find.byTooltip('Modifier'));
+    await _ready(tester, find.text('Conversions d’unités'));
+    await _type(tester, 'Prix de gros', '12,25');
+    await _type(tester, 'Prix professionnel', '9,50');
+    await _tap(tester, find.text('Conversions d’unités'));
+    await _ready(tester, find.text('Ajouter une conversion'));
+    await _tap(tester, find.text('Ajouter une conversion'));
+    await tester.pumpAndSettle();
+    await _type(tester, 'Nom de l’unité (ex. carton)', 'carton');
+    await _type(tester, 'Quantité en unité de stock', '2');
+    await _tap(tester, find.text('Enregistrer'));
+    await _ready(tester, find.text('1 carton = 2 sac'));
+    await _tap(tester, find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('Enregistrer'));
+    await _ready(tester, find.text('QSM-CIM').hitTestable());
+    await tester.pumpAndSettle();
     await _tap(tester, find.text('Ventes'));
     await _ready(tester, find.text('Nouvelle vente'));
     await tester.pumpAndSettle();
     await _tap(tester, find.text('Nouvelle vente'));
     await tester.pumpAndSettle();
     await _type(tester, 'Numéro du document', 'VTE-ECRAN');
+
+    double suggestedPrice() => double.parse(tester
+        .widget<TextField>(find.descendant(
+            of: find.widgetWithText(TextFormField, 'Prix unitaire'),
+            matching: find.byType(TextField)))
+        .controller!
+        .text);
+    expect(suggestedPrice(), 15.5);
+    final tariff = find.widgetWithText(
+        DropdownButtonFormField<SaleTariff>, 'Tarif de vente');
+    await _tap(tester, tariff);
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('Gros').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(suggestedPrice(), 12.25);
+    await _tap(tester,
+        find.widgetWithText(DropdownButtonFormField<String>, 'Unité de vente'));
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('carton').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(suggestedPrice(), 24.5);
+    await _tap(tester, tariff);
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('Professionnel').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(suggestedPrice(), 19);
     await _type(tester, 'Prix unitaire', '15,50');
     await _tap(tester, find.text('Enregistrer'));
     final sale = find.widgetWithText(ListTile, 'VTE-ECRAN');
@@ -376,6 +421,35 @@ void main() {
     await tester.pumpAndSettle();
     await _tap(tester, sale);
     await _ready(tester, find.text('Valider la vente'));
+    expect(find.text('1 carton'), findsOneWidget);
+    expect(find.textContaining('Tarif · Professionnel'), findsOneWidget);
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('Réserver le stock'));
+    await _ready(tester, find.text('Réserver').hitTestable());
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('Réserver'));
+    await _ready(
+        tester,
+        find
+            .descendant(
+                of: sale, matching: find.textContaining('Stock réservé'))
+            .hitTestable());
+    await tester.pumpAndSettle();
+
+    await _tap(tester, find.byType(BackButton));
+    tester.view.physicalSize = const Size(360, 820);
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('Stocks'));
+    await _ready(tester,
+        find.textContaining('Physique 2 sac · Réservé 2 · Disponible 0'));
+    await _tap(tester, find.byType(BackButton));
+    tester.view.physicalSize = const Size(1280, 900);
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('Ventes'));
+    await _ready(tester, sale);
+    await tester.pumpAndSettle();
+    await _tap(tester, sale);
+    await _ready(tester, find.text('Libérer le stock'));
     await tester.pumpAndSettle();
     await _tap(tester, find.text('Valider la vente'));
     await _ready(tester, find.text('Valider'));
@@ -383,8 +457,15 @@ void main() {
     await _tap(tester, find.text('Valider'));
     await _ready(tester, find.textContaining('Vente · Validée'));
     await tester.pumpAndSettle();
+    expect(
+      await tester.runAsync(() async {
+        final product = (await ProductRepository().list()).single;
+        return StockRepository().balance(product.id, _warehouse);
+      }),
+      0,
+    );
 
-    await tester.pageBack();
+    await _tap(tester, find.byType(BackButton));
     await tester.pumpAndSettle();
     await _tap(tester, find.text('Caisse'));
     await _ready(tester, find.text('Ouvrir une session'));

@@ -1,8 +1,11 @@
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 import '../models/sale_line_input.dart';
+import '../models/sale_tariff.dart';
 import 'money.dart';
 import 'operation_transaction.dart';
+import 'product_units_repository.dart';
+import 'security_repository.dart';
 import 'stock_ledger.dart';
 
 class SalesRepository {
@@ -64,6 +67,7 @@ class SalesRepository {
     String? customerId,
     String? locationId,
     String? channel,
+    SaleTariff? tariff,
     String? paymentMode,
     String? validUntil,
     String? notes,
@@ -74,9 +78,11 @@ class SalesRepository {
         !['QUOTE', 'SALE'].contains(type)) {
       throw ArgumentError('Document invalide : numéro, type et lignes requis.');
     }
+    final saleChannel =
+        channel ?? (type == 'SALE' ? tariff?.saleChannel : null);
     if (type == 'SALE' &&
         (locationId == null ||
-            !['RETAIL', 'WHOLESALE'].contains(channel) ||
+            !['RETAIL', 'WHOLESALE'].contains(saleChannel) ||
             !['CASH', 'CREDIT'].contains(paymentMode))) {
       throw ArgumentError(
           'Une vente exige un emplacement, un canal et un mode de paiement.');
@@ -96,35 +102,41 @@ class SalesRepository {
     }
 
     final id = _id(), now = _now();
-    var subtotal = 0, discounts = 0, taxes = 0;
-    final prepared = <Map<String, Object?>>[];
-    for (final l in lines) {
-      final base = amountInMinorUnits(l.quantity * l.unitPrice);
-      final discount = (base * l.discountRate / 100).round();
-      final taxable = base - discount;
-      final tax = (taxable * l.taxRate / 100).round();
-      final lineTotal = taxable + tax;
-      subtotal += base;
-      discounts += discount;
-      taxes += tax;
-      prepared.add({
-        'id': _id(),
-        'document_id': id,
-        'product_id': l.productId,
-        'quantity': l.quantity,
-        'unit_price': l.unitPrice,
-        'discount_rate': l.discountRate,
-        'tax_rate': l.taxRate,
-        'line_subtotal': base / 100,
-        'line_discount': discount / 100,
-        'line_tax': tax / 100,
-        'line_total': lineTotal / 100,
-      });
-    }
-    final total = subtotal - discounts + taxes;
-    amountInMinorUnits(total / 100);
-
     await inTransaction(db, (txn) async {
+      final units = ProductUnitsRepository(txn);
+      var subtotal = 0, discounts = 0, taxes = 0;
+      final prepared = <Map<String, Object?>>[];
+      for (final line in lines) {
+        final stock = await units.forLine(
+          productId: line.productId,
+          quantity: line.quantity,
+          unitPrice: line.unitPrice,
+          conversionId: line.conversionId,
+        );
+        final base = amountInMinorUnits(line.quantity * line.unitPrice);
+        final discount = (base * line.discountRate / 100).round();
+        final taxable = base - discount;
+        final tax = (taxable * line.taxRate / 100).round();
+        subtotal += base;
+        discounts += discount;
+        taxes += tax;
+        prepared.add({
+          'id': _id(),
+          'document_id': id,
+          'product_id': line.productId,
+          'quantity': stock.quantity,
+          'unit_price': stock.unitPrice,
+          'discount_rate': line.discountRate,
+          'tax_rate': line.taxRate,
+          'line_subtotal': base / 100,
+          'line_discount': discount / 100,
+          'line_tax': tax / 100,
+          'line_total': (taxable + tax) / 100,
+          ...stock.snapshot,
+        });
+      }
+      final total = subtotal - discounts + taxes;
+      amountInMinorUnits(total / 100);
       if (customerId != null) {
         final customer = await txn.query('customers',
             columns: ['id'],
@@ -138,7 +150,8 @@ class SalesRepository {
         'id': id,
         'document_number': number.trim(),
         'document_type': type,
-        'sale_channel': channel,
+        'sale_channel': saleChannel,
+        if (tariff != null) 'pricing_tier': tariff.code,
         'payment_mode': paymentMode,
         'customer_id': customerId,
         'location_id': locationId,
@@ -161,37 +174,98 @@ class SalesRepository {
     return id;
   }
 
-  Future<void> validateSale(String documentId) async {
+  static const _reservationForSale =
+      'sale_line_id IN (SELECT id FROM sales_document_lines WHERE document_id = ?)';
+
+  Future<void> reserveStock(String documentId, {QsmSession? actor}) =>
+      inTransaction(db, (txn) async {
+        await actor?.check('sales.create', executor: txn);
+        final doc = await _draftSale(txn, documentId);
+        final existing = await txn.query('sale_stock_reservations',
+            columns: ['id'],
+            where: _reservationForSale,
+            whereArgs: [documentId],
+            limit: 1);
+        if (existing.isNotEmpty) return;
+
+        final locationId = doc['location_id'] as String;
+        final lines = await _saleLines(txn, documentId);
+        for (final line in lines) {
+          final parts = await StockLedger.allocate(txn,
+              productId: line['product_id'] as String,
+              locationId: locationId,
+              quantity: (line['quantity'] as num).toDouble());
+          for (final part in parts) {
+            await txn.insert('sale_stock_reservations', {
+              'id': _id(),
+              'sale_line_id': line['id'],
+              'lot_id': part.lotId,
+              'serial_id': part.serialId,
+              'quantity': part.quantity,
+            });
+          }
+        }
+        await _auditReservation(txn, 'SALE_STOCK_RESERVED', doc, actor,
+            details: {
+              'lines': [
+                for (final line in lines)
+                  {
+                    'line_id': line['id'],
+                    'product_id': line['product_id'],
+                    'quantity': line['quantity'],
+                  }
+              ]
+            });
+      });
+
+  Future<void> releaseStock(String documentId, {QsmSession? actor}) =>
+      inTransaction(db, (txn) async {
+        await actor?.check('sales.create', executor: txn);
+        final doc = await _draftSale(txn, documentId);
+        final removed = await txn.delete('sale_stock_reservations',
+            where: _reservationForSale, whereArgs: [documentId]);
+        if (removed > 0) {
+          await _auditReservation(txn, 'SALE_STOCK_RELEASED', doc, actor);
+        }
+      });
+
+  Future<void> validateSale(String documentId, {QsmSession? actor}) async {
     final now = _now();
     await inTransaction(db, (txn) async {
-      final docs = await txn.query('sales_documents',
-          where: "id = ? AND document_type = 'SALE' AND status = 'DRAFT'",
-          whereArgs: [documentId],
-          limit: 1);
-      if (docs.isEmpty) throw StateError('Vente introuvable ou déjà traitée.');
-      final doc = docs.first;
+      await actor?.check('sales.create', executor: txn);
+      final doc = await _draftSale(txn, documentId);
       final locationId = doc['location_id'] as String;
-      final locations = await txn.query('stock_locations',
-          columns: ['id'],
-          where: 'id = ? AND active = 1',
-          whereArgs: [locationId],
-          limit: 1);
-      if (locations.isEmpty)
-        throw StateError('Emplacement de stock introuvable ou inactif.');
-      final lines = await txn.query('sales_document_lines',
-          where: 'document_id = ?', whereArgs: [documentId]);
-      if (lines.isEmpty) throw StateError('La vente ne contient aucune ligne.');
+      final lines = await _saleLines(txn, documentId);
+      final reservations = <String, List<Map<String, Object?>>>{};
+      for (final row in await txn.query('sale_stock_reservations',
+          where: _reservationForSale,
+          whereArgs: [documentId],
+          orderBy: 'rowid')) {
+        reservations
+            .putIfAbsent(row['sale_line_id'] as String, () => [])
+            .add(row);
+      }
 
       for (final line in lines) {
-        await StockLedger.withdraw(txn,
-            productId: line['product_id'] as String,
-            locationId: locationId,
-            quantity: (line['quantity'] as num).toDouble(),
-            movement: 'ISSUE',
-            serialStatus: 'SOLD',
-            lineId: line['id'] as String,
-            reference: doc['document_number'] as String,
-            note: 'Validation de vente');
+        final number = doc['document_number'] as String;
+        if (reservations.isEmpty) {
+          await _withdrawSaleLine(txn, line, locationId, number);
+          continue;
+        }
+        final parts = reservations[line['id']] ?? const [];
+        final total = parts.fold<double>(
+            0, (sum, part) => sum + (part['quantity'] as num));
+        final quantity = line['quantity'] as num;
+        if ((total - quantity).abs() > quantity * 1e-12) {
+          throw StateError(
+              'Réservation incomplète. Libère le stock, puis réserve la vente de nouveau.');
+        }
+        for (final part in parts) {
+          await txn.delete('sale_stock_reservations',
+              where: 'id = ?', whereArgs: [part['id']]);
+          await _withdrawSaleLine(txn, line, locationId, number,
+              reservation: part);
+        }
       }
       await txn.update(
           'sales_documents',
@@ -202,18 +276,66 @@ class SalesRepository {
           },
           where: 'id = ?',
           whereArgs: [documentId]);
+      if (reservations.isNotEmpty) {
+        await _auditReservation(txn, 'SALE_STOCK_CONSUMED', doc, actor);
+      }
     });
   }
+
+  Future<Map<String, Object?>> _draftSale(
+      Transaction txn, String documentId) async {
+    final docs = await txn.query('sales_documents',
+        where: "id = ? AND document_type = 'SALE' AND status = 'DRAFT'",
+        whereArgs: [documentId],
+        limit: 1);
+    if (docs.isEmpty) throw StateError('Vente introuvable ou déjà traitée.');
+    return docs.single;
+  }
+
+  Future<List<Map<String, Object?>>> _saleLines(
+      Transaction txn, String documentId) async {
+    final lines = await txn.query('sales_document_lines',
+        where: 'document_id = ?', whereArgs: [documentId], orderBy: 'rowid');
+    if (lines.isEmpty) throw StateError('La vente ne contient aucune ligne.');
+    return lines;
+  }
+
+  Future<void> _withdrawSaleLine(Transaction txn, Map<String, Object?> line,
+          String location, String number,
+          {Map<String, Object?>? reservation}) =>
+      StockLedger.withdraw(txn,
+          productId: line['product_id'] as String,
+          locationId: location,
+          quantity: ((reservation ?? line)['quantity'] as num).toDouble(),
+          movement: 'ISSUE',
+          serialStatus: 'SOLD',
+          lineId: line['id'] as String,
+          reference: number,
+          note: 'Validation de vente',
+          selectLot: reservation != null,
+          lotId: reservation?['lot_id'] as String?,
+          selectSerial: reservation != null,
+          serialId: reservation?['serial_id'] as String?);
+
+  Future<void> _auditReservation(Transaction txn, String action,
+          Map<String, Object?> doc, QsmSession? actor,
+          {Map<String, Object?> details = const {}}) =>
+      appendAudit(txn,
+          action: action,
+          entity: 'sale',
+          id: doc['id'] as String,
+          actorId: actor?.userId,
+          deviceId: actor?.deviceId,
+          details: {'location_id': doc['location_id'], ...details});
 
   Future<String> convertQuoteToSale({
     required String quoteId,
     required String saleNumber,
     required String locationId,
-    required String channel,
+    String? channel,
     required String paymentMode,
   }) async {
     if (saleNumber.trim().isEmpty ||
-        !['RETAIL', 'WHOLESALE'].contains(channel) ||
         !['CASH', 'CREDIT'].contains(paymentMode)) {
       throw ArgumentError('Canal ou mode de paiement invalide.');
     }
@@ -224,6 +346,11 @@ class SalesRepository {
           limit: 1);
       if (docs.isEmpty) throw StateError('Devis introuvable ou déjà converti.');
       final quote = docs.first;
+      final tariff = SaleTariff.fromCode(quote['pricing_tier']);
+      final saleChannel = channel ?? tariff?.saleChannel;
+      if (!['RETAIL', 'WHOLESALE'].contains(saleChannel)) {
+        throw ArgumentError('Canal de vente invalide.');
+      }
       final sourceLines = await txn.query('sales_document_lines',
           where: 'document_id = ?', whereArgs: [quoteId]);
       final saleId = _id(), now = _now();
@@ -231,7 +358,8 @@ class SalesRepository {
         'id': saleId,
         'document_number': saleNumber.trim(),
         'document_type': 'SALE',
-        'sale_channel': channel,
+        'sale_channel': saleChannel,
+        if (tariff != null) 'pricing_tier': tariff.code,
         'payment_mode': paymentMode,
         'customer_id': quote['customer_id'],
         'location_id': locationId,
@@ -247,17 +375,9 @@ class SalesRepository {
       });
       for (final line in sourceLines) {
         await txn.insert('sales_document_lines', {
+          ...line,
           'id': _id(),
           'document_id': saleId,
-          'product_id': line['product_id'],
-          'quantity': line['quantity'],
-          'unit_price': line['unit_price'],
-          'discount_rate': line['discount_rate'],
-          'tax_rate': line['tax_rate'],
-          'line_subtotal': line['line_subtotal'],
-          'line_discount': line['line_discount'],
-          'line_tax': line['line_tax'],
-          'line_total': line['line_total'],
         });
       }
       await txn.insert('document_relations', {
@@ -292,7 +412,12 @@ class SalesRepository {
     }
     final where = filters.isEmpty ? '' : 'WHERE ${filters.join(' AND ')}';
     return db.rawQuery('''
-      SELECT d.*, c.name AS customer_name, l.name AS location_name
+      SELECT d.*, c.name AS customer_name, l.name AS location_name,
+        EXISTS (
+          SELECT 1 FROM sales_document_lines sl
+          JOIN sale_stock_reservations r ON r.sale_line_id = sl.id
+          WHERE sl.document_id = d.id
+        ) AS stock_reserved
       FROM sales_documents d
       LEFT JOIN customers c ON c.id = d.customer_id
       LEFT JOIN stock_locations l ON l.id = d.location_id

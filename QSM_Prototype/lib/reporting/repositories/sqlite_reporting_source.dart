@@ -94,16 +94,17 @@ class SqliteReportingSource implements QsmReportingDataSource {
     return [
       for (final r in levels)
         if ((locationId == null || r['location_id'] == locationId) &&
-            ((r['quantity'] as num) <= (r['min_stock'] as num) ||
+            ((r['available_quantity'] as num) <= (r['min_stock'] as num) ||
                 (r['max_stock'] != null &&
-                    (r['quantity'] as num) > (r['max_stock'] as num))))
+                    (r['available_quantity'] as num) >
+                        (r['max_stock'] as num))))
           StockAlertRow(
               productId: r['product_id'] as String,
               productName: r['name'] as String,
               locationName: r['location_name'] as String,
               unit: r['unit'] as String,
               availableQuantityMinor:
-                  ((r['quantity'] as num) * quantityScale).round(),
+                  ((r['available_quantity'] as num) * quantityScale).round(),
               minimumQuantityMinor:
                   ((r['min_stock'] as num) * quantityScale).round(),
               maximumQuantityMinor: r['max_stock'] == null

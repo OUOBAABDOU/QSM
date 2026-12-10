@@ -1,3 +1,20 @@
+import 'sale_tariff.dart';
+
+const productUnits = [
+  'pièce',
+  'sac',
+  'kg',
+  'g',
+  'tonne',
+  'm',
+  'm²',
+  'm³',
+  'litre',
+  'rouleau',
+  'boîte',
+  'paquet',
+];
+
 class Product {
   const Product({
     required this.id,
@@ -9,6 +26,8 @@ class Product {
     required this.unit,
     required this.purchasePrice,
     required this.salePrice,
+    this.wholesalePrice,
+    this.professionalPrice,
     required this.minStock,
     this.description,
     required this.active,
@@ -23,22 +42,32 @@ class Product {
   final String unit;
   final double purchasePrice;
   final double salePrice;
+  final double? wholesalePrice;
+  final double? professionalPrice;
   final double minStock;
   final String? description;
   final bool active;
 
+  double? priceFor(SaleTariff tariff) => switch (tariff) {
+        SaleTariff.retail => salePrice,
+        SaleTariff.wholesale => wholesalePrice,
+        SaleTariff.professional => professionalPrice,
+      };
+
   factory Product.fromMap(Map<String, Object?> map) => Product(
-    id: map['id']! as String,
-    sku: map['sku']! as String,
-    barcode: map['barcode'] as String?,
-    name: map['name']! as String,
-    categoryId: map['category_id'] as String?,
-    categoryName: map['category_name'] as String?,
-    unit: map['unit']! as String,
-    purchasePrice: (map['purchase_price'] as num).toDouble(),
-    salePrice: (map['sale_price'] as num).toDouble(),
-    minStock: (map['min_stock'] as num).toDouble(),
-    description: map['description'] as String?,
-    active: (map['active'] as int) == 1,
-  );
+        id: map['id']! as String,
+        sku: map['sku']! as String,
+        barcode: map['barcode'] as String?,
+        name: map['name']! as String,
+        categoryId: map['category_id'] as String?,
+        categoryName: map['category_name'] as String?,
+        unit: map['unit']! as String,
+        purchasePrice: (map['purchase_price'] as num).toDouble(),
+        salePrice: (map['sale_price'] as num).toDouble(),
+        wholesalePrice: (map['wholesale_price'] as num?)?.toDouble(),
+        professionalPrice: (map['professional_price'] as num?)?.toDouble(),
+        minStock: (map['min_stock'] as num).toDouble(),
+        description: map['description'] as String?,
+        active: (map['active'] as int) == 1,
+      );
 }

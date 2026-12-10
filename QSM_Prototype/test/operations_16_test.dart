@@ -7,20 +7,26 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:qsm/data/app_database.dart';
 import 'package:qsm/data/cash_repository.dart';
+import 'package:qsm/data/commercial_document_repository.dart';
 import 'package:qsm/data/contacts_repository.dart';
 import 'package:qsm/data/expense_repository.dart';
 import 'package:qsm/data/inventory_repository.dart';
+import 'package:qsm/data/local_backup_repository.dart';
 import 'package:qsm/data/pos_repository.dart';
 import 'package:qsm/data/product_repository.dart';
+import 'package:qsm/data/product_units_repository.dart';
 import 'package:qsm/data/purchase_repository.dart';
 import 'package:qsm/data/sales_repository.dart';
 import 'package:qsm/data/security_repository.dart';
 import 'package:qsm/data/stock_repository.dart';
 import 'package:qsm/data/stock_traceability.dart';
 import 'package:qsm/data/supplier_returns_repository.dart';
+import 'package:qsm/documents/commercial_document_pdf.dart';
 import 'package:qsm/main.dart';
+import 'package:qsm/models/commercial_document.dart';
 import 'package:qsm/models/purchase_line_input.dart';
 import 'package:qsm/models/sale_line_input.dart';
+import 'package:qsm/models/sale_tariff.dart';
 import 'package:qsm/reporting/models/report_models.dart';
 import 'package:qsm/reporting/repositories/sqlite_reporting_source.dart';
 import 'package:sqflite/sqflite.dart';
@@ -56,8 +62,7 @@ void main() {
     if (db.isOpen) await db.close();
     final database = path.join(root.path, 'qsm', 'qsm_local.db');
     await databaseFactory.deleteDatabase(database);
-    Directory(path.dirname(database)).deleteSync();
-    root.deleteSync();
+    root.deleteSync(recursive: true);
   });
 
   Future<QsmSession> owner() async {
@@ -264,6 +269,406 @@ void main() {
     expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
   });
 
+  test('Réservation par emplacement, protection des lots et validation POS',
+      () async {
+    final actor = await owner();
+    final id = await product(quantity: 5);
+    final stock = StockRepository();
+    final trace = StockTraceability(actor);
+    final sales = SalesRepository(db);
+    await stock.receive(productId: id, locationId: _depot, quantity: 2);
+    final lot = await trace.createLot(id, 'LOT-RES');
+    await trace.identifyStock(
+        product: id, location: _store, quantity: 5, lotId: lot, key: 'lot');
+    for (final serial in ['SER-A', 'SER-B']) {
+      await trace.identifyStock(
+          product: id,
+          location: _store,
+          quantity: 1,
+          lotId: lot,
+          serial: serial,
+          key: serial);
+    }
+    await trace.setThresholds(id, _store, 1, null, 0);
+
+    Future<String> draft(String number, List<double> quantities) =>
+        sales.createDocument(
+          number: number,
+          type: 'SALE',
+          locationId: _store,
+          channel: 'RETAIL',
+          paymentMode: 'CASH',
+          lines: [
+            for (final quantity in quantities)
+              SaleLineInput(productId: id, quantity: quantity, unitPrice: 50),
+          ],
+        );
+    Future<List<num>> levels(String location) async {
+      final balance = (await stock.balances())
+          .singleWhere((row) => row['location_id'] == location);
+      return [
+        for (final key in [
+          'quantity',
+          'reserved_quantity',
+          'available_quantity'
+        ])
+          balance[key] as num
+      ];
+    }
+
+    final first = await draft('VTE-RES', [2, 2]);
+    final other = await draft('VTE-AUTRE', [1, 1]);
+    final movements = (await stock.history()).length;
+    await sales.reserveStock(first, actor: actor);
+    await sales.reserveStock(first, actor: actor);
+    expect(await levels(_store), [5, 4, 1]);
+    expect(await levels(_depot), [2, 0, 2]);
+    final alerts =
+        await SqliteReportingSource(actor).loadStockAlerts(locationId: _store);
+    expect(alerts!.single.availableQuantityMinor,
+        SqliteReportingSource.quantityScale);
+    await expectLater(
+        sales.reserveStock(other, actor: actor), throwsStateError);
+    await expectLater(sales.validateSale(other), throwsStateError);
+    await expectLater(
+        stock.transfer(
+            productId: id,
+            fromLocationId: _store,
+            toLocationId: _depot,
+            quantity: 2),
+        throwsStateError);
+    await expectLater(
+        InventoryRepository(actor)
+            .adjustment(id, _store, -2, 'Écart constaté', 'moins-deux'),
+        throwsStateError);
+    expect(await levels(_store), [5, 4, 1]);
+    expect(await stock.history(), hasLength(movements));
+
+    await sales.releaseStock(first, actor: actor);
+    await sales.releaseStock(first, actor: actor);
+    expect(await levels(_store), [5, 0, 5]);
+    await sales.reserveStock(first, actor: actor);
+    final reserved = await db.query('sale_stock_reservations');
+    expect(reserved.map((row) => row['lot_id']), everyElement(lot));
+    final serial =
+        reserved.map((row) => row['serial_id']).whereType<String>().single;
+    final cash = CashRepository(db);
+    final cashId = await cash.openSession(
+        cashRegisterId: (await cash.registers()).single['id'] as String,
+        openingAmountMinor: 0);
+    final pos = PosRepository(actor);
+    await expectLater(
+        pos.finalize(
+            first, cashId, [const PosTender('cash', 100)], 'incomplet'),
+        throwsStateError);
+    expect(await levels(_store), [5, 4, 1]);
+    expect(await cash.transactions(cashId), isEmpty);
+    await pos.finalize(
+        first, cashId, [const PosTender('cash', 20000)], 'complet');
+    expect(await levels(_store), [1, 0, 1]);
+    expect(await db.query('sale_stock_reservations'), isEmpty);
+    final serials = await trace.serials();
+    expect(serials.singleWhere((row) => row['id'] == serial)['status'], 'SOLD');
+    expect(serials.singleWhere((row) => row['id'] != serial)['status'],
+        'IN_STOCK');
+    final audit = await db.query('qsm_audit_log',
+        where: 'entity_id = ? AND action LIKE ?',
+        whereArgs: [first, 'SALE_STOCK_%'],
+        orderBy: 'rowid');
+    expect(audit.map((row) => row['action']), [
+      'SALE_STOCK_RESERVED',
+      'SALE_STOCK_RELEASED',
+      'SALE_STOCK_RESERVED',
+      'SALE_STOCK_CONSUMED',
+    ]);
+    expect(
+        audit.map((row) => row['actor_user_id']), everyElement(actor.userId));
+    expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+  });
+
+  test('Tarifs facultatifs et mise à jour du catalogue', () async {
+    final id = await product();
+    final products = ProductRepository();
+    Future<void> update(
+            {({double? wholesale, double? professional})? tariffs}) =>
+        products.save(
+            id: id,
+            sku: 'T-QSM',
+            name: 'Tuyau de test',
+            unit: 'm',
+            purchasePrice: 10,
+            salePrice: 50,
+            saleTariffs: tariffs,
+            minStock: 0);
+
+    expect(
+        (await products.list()).single.priceFor(SaleTariff.wholesale), isNull);
+    await update(tariffs: (wholesale: 40, professional: 35));
+    await update();
+    var saved = (await products.list()).single;
+    expect(saved.priceFor(SaleTariff.retail), 50);
+    expect(saved.priceFor(SaleTariff.wholesale), 40);
+    expect(saved.priceFor(SaleTariff.professional), 35);
+    await expectLater(update(tariffs: (wholesale: -1, professional: 35)),
+        throwsArgumentError);
+    await update(tariffs: (wholesale: null, professional: 0));
+    saved = (await products.list()).single;
+    expect(saved.priceFor(SaleTariff.wholesale), isNull);
+    expect(saved.priceFor(SaleTariff.professional), 0);
+  });
+
+  test('Le devis, la vente et la facture gardent l’unité et le tarif saisis',
+      () async {
+    final actor = await owner(), id = await product(quantity: 50);
+    final units = ProductUnitsRepository(db);
+    final carton = await units.save(
+        productId: id, name: 'carton', stockFactor: 20, actor: actor);
+    final sales = SalesRepository(db);
+    final line = SaleLineInput(
+        productId: id, quantity: 1.5, unitPrice: 100.02, conversionId: carton);
+    final quote = await sales.createDocument(
+        number: 'DEV-U',
+        type: 'QUOTE',
+        tariff: SaleTariff.professional,
+        lines: [line]);
+    final changed = await units.save(
+        productId: id,
+        name: 'carton',
+        stockFactor: 12,
+        previousId: carton,
+        actor: actor);
+    expect(changed, isNot(carton));
+    await expectLater(
+        sales.createDocument(number: 'DEV-U-OBS', type: 'QUOTE', lines: [line]),
+        throwsStateError);
+    final sale = await sales.convertQuoteToSale(
+        quoteId: quote,
+        saleNumber: 'VTE-U',
+        locationId: _store,
+        paymentMode: 'CASH');
+    final document = (await sales.listDocuments(type: 'SALE')).single;
+    expect(document['pricing_tier'], SaleTariff.professional.code);
+    final stored = (await sales.documentLines(sale)).single;
+    expect(stored['quantity'], 30);
+    expect(stored['entered_quantity'], 1.5);
+    expect(stored['entered_unit'], 'carton');
+    expect(stored['stock_factor'], 20);
+    expect(stored['line_total'], 150.03);
+
+    final cash = CashRepository(db);
+    final register = (await cash.registers()).single['id'] as String;
+    final session =
+        await cash.openSession(cashRegisterId: register, openingAmountMinor: 0);
+    await PosRepository(actor)
+        .finalize(sale, session, [const PosTender('cash', 15003)], 'vte-u');
+    expect(await StockRepository().balance(id, _store), 20);
+    final documents = CommercialDocumentRepository(actor);
+    await documents
+        .saveSettings(const BusinessIdentity(name: 'Quincaillerie test'));
+    final invoice = await documents.issue(CommercialDocumentKind.invoice, sale);
+    expect(invoice.lines.single[1], '1.5 carton');
+    expect(invoice.lines.single[2], '100,02');
+    expect(invoice.totals['Total'], 15003);
+    expect(invoice.fields['Tarif'], 'Professionnel');
+    await expectLater(
+        ProductRepository().save(
+            id: id,
+            sku: 'T-QSM',
+            name: 'Tuyau de test',
+            unit: 'pièce',
+            purchasePrice: 10,
+            salePrice: 50,
+            minStock: 0),
+        throwsStateError);
+    expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+  });
+
+  test('La réception et le retour utilisent la conversion de la commande',
+      () async {
+    final actor = await owner(), id = await product();
+    final units = ProductUnitsRepository(db);
+    final carton = await units.save(
+        productId: id, name: 'carton', stockFactor: 20, actor: actor);
+    final purchases = PurchaseRepository(db);
+    final supplier = await purchases.createSupplier(
+        code: 'FOU-U', name: 'Fournisseur test unités');
+    final order = await purchases.createPurchaseOrder(
+        orderNumber: 'BC-U',
+        supplierId: supplier,
+        lines: [
+          PurchaseLineInput(
+              productId: id,
+              quantity: 2,
+              unitCost: 140.04,
+              conversionId: carton)
+        ],
+        actor: actor);
+    final line = (await purchases.orderDetails(order)).single;
+    expect(line['quantity_ordered'], 40);
+    expect(line['entered_unit_price'], 140.04);
+    await units.remove((await units.list(productId: id)).single, actor: actor);
+
+    Future<String> receive(String number, double quantity) =>
+        purchases.receivePurchase(
+            purchaseOrderId: order,
+            receiptNumber: number,
+            locationId: _store,
+            quantities: {line['id'] as String: quantity},
+            quantitiesInOrderUnits: true,
+            actor: actor,
+            operationKey: number);
+    final firstReceipt = await receive('BR-U-01', 0.5);
+    expect(await receive('BR-U-01', 0.5), firstReceipt);
+    expect(await StockRepository().balance(id, _store), 10);
+    await expectLater(receive('BR-U-FIN-ERR', 2), throwsStateError);
+    await receive('BR-U-02', 1.5);
+    expect(await StockRepository().balance(id, _store), 40);
+    expect((await purchases.purchaseOrders()).single['status'], 'RECEIVED');
+
+    final supplierReturns = SupplierReturnsRepository(actor);
+    final received = (await supplierReturns.eligible())
+        .singleWhere((row) => row['receipt_id'] == firstReceipt);
+    await supplierReturns.post(
+        'RET-U', received['id'] as String, 10, 'Retour de test', 'ret-u');
+    expect(await StockRepository().balance(id, _store), 30);
+    expect((await supplierReturns.history()).single['credit_minor'], 7002);
+  });
+
+  test('Vérification locale du chaînage du journal', () async {
+    final session = await owner();
+    final repo = session.repository;
+    final before = await repo.verifyAudit(session);
+    expect(before.checked, greaterThan(0));
+    expect(before.invalidEvent, isNull);
+    await db.insert('qsm_audit_log', {
+      'id': 'evenement-de-test-incoherent',
+      'action': 'FIXTURE',
+      'details_json': '{}',
+      'created_at': '2026-01-01T00:00:00.000Z',
+      'previous_hash':
+          (await db.query('qsm_audit_log', orderBy: 'rowid DESC', limit: 1))
+              .single['event_hash'],
+      'event_hash': 'empreinte-de-test-invalide',
+    });
+    final after = await repo.verifyAudit(session);
+    expect(after.checked, before.checked);
+    expect(after.invalidEvent, 'evenement-de-test-incoherent');
+  });
+
+  test('Facture, reçus et avoir gardent les montants et la numérotation',
+      () async {
+    final session = await owner();
+    final id = await product(quantity: 4);
+    final sales = SalesRepository(db), cash = CashRepository(db);
+    final pos = PosRepository(session);
+    final documents = CommercialDocumentRepository(session);
+    final register = (await cash.registers()).single['id'] as String;
+    final cashId = await cash.openSession(
+        cashRegisterId: register, openingAmountMinor: 10000);
+    final sale = await sales.createDocument(
+        number: 'V-DOC',
+        type: 'SALE',
+        locationId: _store,
+        channel: 'RETAIL',
+        paymentMode: 'CASH',
+        lines: [SaleLineInput(productId: id, quantity: 2, unitPrice: 50)]);
+    await documents.saveSettings(
+        const BusinessIdentity(name: 'Quincaillerie Étoile', taxId: 'IFU-01'));
+    await expectLater(documents.issue(CommercialDocumentKind.invoice, sale),
+        throwsStateError);
+    await pos.finalize(
+        sale,
+        cashId,
+        [const PosTender('cash', 6000), const PosTender('card', 4000)],
+        'vente');
+
+    final invoices = await Future.wait([
+      documents.issue(CommercialDocumentKind.invoice, sale),
+      documents.issue(CommercialDocumentKind.invoice, sale),
+    ]);
+    final invoice = invoices.first;
+    expect(invoices.map((item) => item.number), ['FAC-000001', 'FAC-000001']);
+    expect(invoice.issuer.currency, 'XOF');
+    expect(invoice.totals['Total'], 10000);
+    expect(
+        String.fromCharCodes(
+            (await buildCommercialDocumentPdf(invoice)).take(5)),
+        '%PDF-');
+    await documents.saveSettings(const BusinessIdentity(name: 'Nouveau nom'));
+    expect(
+        (await documents.issue(CommercialDocumentKind.invoice, sale))
+            .issuer
+            .name,
+        'Quincaillerie Étoile');
+
+    final movements = await cash.transactions(cashId);
+    final first = await documents.issue(
+        CommercialDocumentKind.receipt, movements.first['id'] as String);
+    final second = await documents.issue(
+        CommercialDocumentKind.receipt, movements.last['id'] as String);
+    expect(first.number, 'REC-000001');
+    expect(second.number, 'REC-000002');
+    expect(
+        first.totals['Montant reçu']! + second.totals['Montant reçu']!, 10000);
+
+    final line = (await sales.documentLines(sale)).single['id'] as String;
+    final returned = await pos.customerReturn(
+        number: 'R-DOC',
+        lineId: line,
+        quantity: 1,
+        disposition: 'RESTOCK',
+        reason: 'Retour de test',
+        method: 'cash',
+        key: 'retour',
+        cashSession: cashId);
+    final credit =
+        await documents.issue(CommercialDocumentKind.creditNote, returned);
+    expect(credit.number, 'AV-000001');
+    expect(credit.fields['Facture'], invoice.number);
+    expect(credit.totals['Montant de l’avoir'], 5000);
+    expect(await db.query('commercial_documents'), hasLength(4));
+  });
+
+  test('Sauvegarde chiffrée, contrôle du mot de passe et restauration locale',
+      () async {
+    final actor = await owner();
+    final id = await product(quantity: 3);
+    final repository = LocalBackupRepository(actor);
+    const passphrase = 'Phrase secrète de test uniquement';
+    final archive = await repository.create(passphrase);
+    expect(String.fromCharCodes(archive.take(13)), startsWith('QSM-BACKUP-1'));
+    await expectLater(
+        repository.prepareRestore(archive, 'phrase erronée'), throwsStateError);
+
+    await StockRepository()
+        .receive(productId: id, locationId: _store, quantity: 7);
+    await db.insert('commercial_document_sequences', {
+      'kind': 'invoice',
+      'last_issued': 9,
+    });
+    expect(await StockRepository().balance(id, _store), 10);
+    final prepared = await repository.prepareRestore(archive, passphrase);
+    final previous = repository.previousBackup;
+    try {
+      await AppDatabase.instance.restore(prepared);
+    } finally {
+      db = AppDatabase.instance.db;
+      await prepared.discard();
+    }
+    expect(await StockRepository().balance(id, _store), 3);
+    expect(await db.query('qsm_sessions'), isEmpty);
+    expect(
+        (await db.query('commercial_document_sequences')).single['last_issued'],
+        9);
+    expect(await previous.exists(), isTrue);
+    final security = SecurityRepository(db);
+    final reconnected =
+        await security.login('owner', _testPassword, platform: 'test');
+    expect(reconnected, isNotNull);
+    expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    expect((await security.verifyAudit(reconnected!)).invalidEvent, isNull);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('Dépense avec approbation et décaissement unique', () async {
     final session = await owner(),
         cash = CashRepository(db),
@@ -345,10 +750,7 @@ void main() {
     }
     await tester.tap(find.text('Créer mon compte'));
     await _ready(tester, find.text('Catalogue des produits'));
-    expect(find.text('Stocks avancés'), findsOneWidget);
-    expect(find.text('Contacts'), findsOneWidget);
-    expect(find.text('Rapports'), findsOneWidget);
-    expect(find.text('Administration'), findsOneWidget);
+    expect(find.byType(NavigationBar), findsOneWidget);
 
     final search = find.byType(TextField);
     await tester.ensureVisible(search);
@@ -361,10 +763,26 @@ void main() {
 
     FocusManager.instance.primaryFocus?.unfocus();
     tester.view.resetViewInsets();
-    await tester.pump();
+    await _ready(tester, find.textContaining('Aucun produit.'));
+    await tester.tap(find.text('Menu'));
+    await tester.pumpAndSettle();
+    expect(find.text('Stocks avancés'), findsOneWidget);
+    expect(find.text('Contacts'), findsOneWidget);
     await tester.ensureVisible(find.text('Rapports'));
     await tester.tap(find.text('Rapports'));
     await _ready(tester, find.text('Alertes de stock'));
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Menu'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Administration'));
+    await tester.tap(find.text('Administration'));
+    await _ready(tester, find.text('Importer des données'));
+    await tester.tap(find.text('Importer des données'));
+    await _ready(tester, find.text('Choisir un fichier Excel ou CSV'));
+    expect(find.text('Type de données'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

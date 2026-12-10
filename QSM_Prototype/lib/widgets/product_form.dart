@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'session_scope.dart';
 import '../data/product_repository.dart';
 import '../models/product.dart';
+import '../screens/product_units_screen.dart';
+import 'barcode_scan_button.dart';
+import 'save_dialog.dart';
 
 class ProductForm extends StatefulWidget {
   const ProductForm(
@@ -23,25 +26,13 @@ class _ProductFormState extends State<ProductForm> {
       _name,
       _purchase,
       _sale,
+      _wholesale,
+      _professional,
       _minStock,
       _description;
   String? _categoryId;
   String _unit = 'pièce';
   bool _saving = false;
-  static const _units = [
-    'pièce',
-    'sac',
-    'kg',
-    'g',
-    'tonne',
-    'm',
-    'm²',
-    'm³',
-    'litre',
-    'rouleau',
-    'boîte',
-    'paquet'
-  ];
 
   @override
   void initState() {
@@ -52,6 +43,10 @@ class _ProductFormState extends State<ProductForm> {
     _name = TextEditingController(text: p?.name ?? '');
     _purchase = TextEditingController(text: p?.purchasePrice.toString() ?? '0');
     _sale = TextEditingController(text: p?.salePrice.toString() ?? '0');
+    _wholesale =
+        TextEditingController(text: p?.wholesalePrice?.toString() ?? '');
+    _professional =
+        TextEditingController(text: p?.professionalPrice?.toString() ?? '');
     _minStock = TextEditingController(text: p?.minStock.toString() ?? '0');
     _description = TextEditingController(text: p?.description ?? '');
     _categoryId = p?.categoryId;
@@ -66,6 +61,8 @@ class _ProductFormState extends State<ProductForm> {
       _name,
       _purchase,
       _sale,
+      _wholesale,
+      _professional,
       _minStock,
       _description
     ]) {
@@ -93,6 +90,10 @@ class _ProductFormState extends State<ProductForm> {
           unit: _unit,
           purchasePrice: _number(_purchase),
           salePrice: _number(_sale),
+          saleTariffs: (
+            wholesale: parseDecimal(_wholesale.text),
+            professional: parseDecimal(_professional.text),
+          ),
           minStock: _number(_minStock),
           description: _description.text);
       if (mounted) Navigator.pop(context, true);
@@ -129,29 +130,55 @@ class _ProductFormState extends State<ProductForm> {
                 const SizedBox(height: 12),
                 TextFormField(
                     controller: _barcode,
-                    decoration: const InputDecoration(
-                        labelText: 'Code-barres (facultatif)')),
+                    decoration: InputDecoration(
+                      labelText: 'Code-barres (facultatif)',
+                      suffixIcon: BarcodeScanButton.isSupported
+                          ? BarcodeScanButton(
+                              onScanned: _saving
+                                  ? null
+                                  : (code) => _barcode.text = code,
+                            )
+                          : null,
+                    )),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String?>(
-                    value: _categoryId,
+                    initialValue: _categoryId,
+                    isExpanded: true,
                     decoration: const InputDecoration(labelText: 'Catégorie'),
                     items: [
                       const DropdownMenuItem<String?>(
                           value: null, child: Text('Sans catégorie')),
                       ...widget.categories.map((c) => DropdownMenuItem<String?>(
                           value: c['id']! as String,
-                          child: Text(c['name']! as String)))
+                          child: Text(c['name']! as String,
+                              overflow: TextOverflow.ellipsis)))
                     ],
                     onChanged: (v) => setState(() => _categoryId = v)),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
-                    value: _unit,
+                    initialValue: _unit,
+                    isExpanded: true,
                     decoration:
                         const InputDecoration(labelText: 'Unité de mesure'),
-                    items: _units
+                    items: productUnits
                         .map((u) => DropdownMenuItem(value: u, child: Text(u)))
                         .toList(),
                     onChanged: (v) => setState(() => _unit = v ?? 'pièce')),
+                if (widget.product case final product?)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: _saving || _unit != product.unit
+                          ? null
+                          : () => Navigator.of(context)
+                                  .push(MaterialPageRoute<void>(
+                                builder: (_) =>
+                                    ProductUnitsScreen(product: product),
+                              )),
+                      icon: const Icon(Icons.swap_horiz),
+                      label: const Text('Conversions d’unités'),
+                    ),
+                  ),
                 const SizedBox(height: 12),
                 Row(children: [
                   Expanded(
@@ -168,10 +195,15 @@ class _ProductFormState extends State<ProductForm> {
                           controller: _sale,
                           keyboardType: const TextInputType.numberWithOptions(
                               decimal: true),
-                          decoration:
-                              const InputDecoration(labelText: 'Prix de vente'),
+                          decoration: const InputDecoration(
+                              labelText: 'Prix de vente',
+                              helperText: 'Tarif détail'),
                           validator: _validNumber))
                 ]),
+                const SizedBox(height: 12),
+                _optionalPrice('Prix de gros', _wholesale),
+                const SizedBox(height: 12),
+                _optionalPrice('Prix professionnel', _professional),
                 const SizedBox(height: 12),
                 TextFormField(
                     controller: _minStock,
@@ -202,6 +234,15 @@ class _ProductFormState extends State<ProductForm> {
                       child: CircularProgressIndicator(strokeWidth: 2))
                   : const Text('Enregistrer'))
         ],
+      );
+
+  Widget _optionalPrice(String label, TextEditingController controller) =>
+      TextFormField(
+        controller: controller,
+        decoration: InputDecoration(labelText: label, hintText: 'Facultatif'),
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        validator: (value) =>
+            value == null || value.trim().isEmpty ? null : _validNumber(value),
       );
 
   String? _validNumber(String? value) {

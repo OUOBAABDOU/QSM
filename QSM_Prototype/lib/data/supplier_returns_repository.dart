@@ -14,7 +14,7 @@ class SupplierReturnsRepository {
   Future<List<Map<String, Object?>>> history() async {
     await session.check('purchases.manage');
     return _db.rawQuery('''
-      SELECT r.*, p.name AS product_name, pr.receipt_number, s.name AS supplier_name
+      SELECT r.*, p.name AS product_name, p.unit, pr.receipt_number, s.name AS supplier_name
       FROM purchase_returns r JOIN purchase_receipt_lines rl ON rl.id = r.receipt_line_id
       JOIN products p ON p.id = rl.product_id JOIN purchase_receipts pr ON pr.id = rl.receipt_id
       JOIN purchase_orders po ON po.id = pr.purchase_order_id JOIN suppliers s ON s.id = po.supplier_id
@@ -32,8 +32,9 @@ class SupplierReturnsRepository {
   Future<List<Map<String, Object?>>> _lines(DatabaseExecutor db,
           {String? id}) =>
       db.rawQuery('''
-    SELECT rl.*, pr.receipt_number, pr.location_id, p.name AS product_name, s.name AS supplier_name,
-      pl.unit_cost, pl.tax_rate, m.lot_id, m.serial_id,
+    SELECT rl.*, pr.receipt_number, pr.location_id, p.name AS product_name, p.unit, s.name AS supplier_name,
+      pl.unit_cost, pl.entered_unit_price, pl.stock_factor, pl.tax_rate,
+      m.lot_id, m.serial_id,
       rl.quantity - COALESCE((SELECT SUM(r.quantity) FROM purchase_returns r
         WHERE r.receipt_line_id = rl.id),0) AS remaining,
       COALESCE((SELECT SUM(r.credit_minor) FROM purchase_returns r WHERE r.receipt_line_id = rl.id),0) AS credited
@@ -68,11 +69,13 @@ class SupplierReturnsRepository {
           }
           final posted = quantity > remaining ? remaining : quantity;
           final originalQuantity = (line['quantity'] as num).toDouble();
-          final price = (line['unit_cost'] as num) *
-              (1 + (line['tax_rate'] as num) / 100);
-          final credit = amountInMinorUnits(
-                  (originalQuantity - remaining + posted) * price) -
-              (line['credited'] as int);
+          final price =
+              ((line['entered_unit_price'] ?? line['unit_cost']) as num) *
+                  (1 + (line['tax_rate'] as num) / 100);
+          final returned = (originalQuantity - remaining + posted) /
+              ((line['stock_factor'] as num?) ?? 1);
+          final credit =
+              amountInMinorUnits(returned * price) - (line['credited'] as int);
           final origin = line['location_id'] as String;
           await StockLedger.withdraw(txn,
               productId: line['product_id'] as String,

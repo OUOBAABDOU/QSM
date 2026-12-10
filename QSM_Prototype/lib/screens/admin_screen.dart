@@ -2,12 +2,20 @@ import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../data/security_repository.dart';
+import '../data/commercial_document_repository.dart';
+import '../data/local_backup_repository.dart';
+import '../imports/import_model.dart';
+import '../imports/import_repository.dart';
+import '../models/commercial_document.dart';
 import '../widgets/save_dialog.dart';
 import '../widgets/workflow_widgets.dart';
+import 'import_screen.dart';
+import 'local_backup_screen.dart';
 
 class AdminScreen extends StatelessWidget {
-  const AdminScreen({super.key, required this.session});
+  const AdminScreen({super.key, required this.session, this.onRestoreBackup});
   final QsmSession session;
+  final Future<void> Function(PreparedLocalBackup)? onRestoreBackup;
 
   SecurityRepository get _security => session.repository;
 
@@ -25,6 +33,7 @@ class AdminScreen extends StatelessWidget {
         ).wait,
         content: (context, data, reload) {
           final (users, journal) = data;
+          final restore = onRestoreBackup;
           return workflowList([
             if (session.can('users.manage'))
               workflowAction('Nouveau compte', Icons.person_add_outlined,
@@ -38,6 +47,31 @@ class AdminScreen extends StatelessWidget {
             if (session.can('settings.manage'))
               workflowAction('Seuils d’approbation', Icons.settings_outlined,
                   () => _settings(context, reload)),
+            if (session.can('settings.manage'))
+              workflowAction('Identité commerciale', Icons.storefront_outlined,
+                  () => _businessIdentity(context)),
+            if (ImportKind.values.any(ImportRepository(session).canImport))
+              workflowAction('Importer des données', Icons.upload_file_outlined,
+                  () async {
+                await Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => ImportScreen(session: session),
+                ));
+                if (context.mounted) reload();
+              }),
+            if (restore != null && session.can('backup.manage'))
+              workflowAction(
+                'Sauvegardes locales',
+                Icons.save_outlined,
+                () => Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => LocalBackupScreen(
+                    repository: LocalBackupRepository(session),
+                    restore: restore,
+                  ),
+                )),
+              ),
+            if (session.can('audit.read'))
+              workflowAction('Vérifier le journal', Icons.fact_check_outlined,
+                  () => _verifyJournal(context)),
           ], [
             for (final user in users)
               ListTile(
@@ -67,6 +101,57 @@ class AdminScreen extends StatelessWidget {
           ]);
         },
       );
+
+  Future<void> _verifyJournal(BuildContext context) async {
+    try {
+      final result = await _security.verifyAudit(session);
+      if (!context.mounted) return;
+      await workflowDetails(context, 'Intégrité du journal', [
+        Text(result.invalidEvent == null
+            ? 'Chaîne locale valide · ${result.checked} événement(s) contrôlé(s).'
+            : 'Incohérence à l’événement ${result.invalidEvent} après ${result.checked} événement(s) validé(s).'),
+      ]);
+    } catch (error) {
+      workflowError(context, error);
+    }
+  }
+
+  Future<void> _businessIdentity(BuildContext context) async {
+    final repository = CommercialDocumentRepository(session);
+    try {
+      final identity = await repository.settings();
+      if (!context.mounted) return;
+      var name = identity.name;
+      var address = identity.address;
+      var phone = identity.phone;
+      var taxId = identity.taxId;
+      var currency = identity.currency;
+      await workflowForm(
+          context,
+          'Identité commerciale',
+          [
+            workflowText('Nom de l’entreprise', (value) => name = value,
+                initial: name, required: true),
+            workflowText('Adresse', (value) => address = value,
+                initial: address),
+            workflowText('Téléphone', (value) => phone = value, initial: phone),
+            workflowText('Numéro IFU', (value) => taxId = value,
+                initial: taxId),
+            workflowText('Devise des documents (XOF, par exemple)',
+                (value) => currency = value.toUpperCase(),
+                initial: currency, required: true),
+          ],
+          () => repository.saveSettings(BusinessIdentity(
+                name: name,
+                address: address,
+                phone: phone,
+                taxId: taxId,
+                currency: currency,
+              )));
+    } catch (error) {
+      workflowError(context, error);
+    }
+  }
 
   Future<void> _employee(BuildContext context, VoidCallback reload) async {
     try {

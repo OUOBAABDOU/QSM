@@ -4,11 +4,13 @@ import '../data/app_database.dart';
 import '../data/cash_repository.dart';
 import '../data/expense_repository.dart';
 import '../data/money.dart';
+import '../models/commercial_document.dart';
 import '../data/sales_repository.dart';
 import '../models/cash_payment_input.dart';
 import '../widgets/workflow_widgets.dart';
 import '../widgets/session_scope.dart';
 import 'expense_and_supplier_return_screens.dart';
+import 'commercial_document_screen.dart';
 
 class CashScreen extends StatelessWidget {
   const CashScreen({super.key});
@@ -159,8 +161,17 @@ class _SessionScreen extends StatelessWidget {
                   row['customer_name'],
                   row['reference'],
                   row['note'],
+                  if (actor?.can('documents.issue') == true &&
+                      row['transaction_type'] == 'payment')
+                    'Ouvrir le reçu PDF',
                 ].whereType<String>().join(' · ')),
                 trailing: Text(formatAmount(row['amount_minor'] as int)),
+                onTap: actor != null &&
+                        actor.can('documents.issue') &&
+                        row['transaction_type'] == 'payment'
+                    ? () => openCommercialDocument(context, actor,
+                        CommercialDocumentKind.receipt, row['id'] as String)
+                    : null,
               ),
           ]);
         },

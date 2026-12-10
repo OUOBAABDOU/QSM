@@ -1,13 +1,17 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:path/path.dart' as p;
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:qsm/data/app_database.dart';
+import 'package:qsm/data/product_repository.dart';
 import 'package:qsm/main.dart' as qsm;
 import 'package:qsm/screens/home_screen.dart';
+import 'package:qsm/widgets/barcode_scan_button.dart';
 import 'package:sqflite/sqflite.dart';
 
 class _TestDocuments extends PathProviderPlatform {
@@ -17,6 +21,52 @@ class _TestDocuments extends PathProviderPlatform {
 
   @override
   Future<String?> getApplicationDocumentsPath() async => path;
+}
+
+class _TestCamera extends MobileScannerPlatform {
+  final captures = StreamController<BarcodeCapture>.broadcast();
+  bool denyPermission = false;
+
+  void report(List<String> codes) => captures.add(
+        BarcodeCapture(barcodes: [
+          for (final code in codes) Barcode(rawValue: code),
+        ]),
+      );
+
+  @override
+  Stream<BarcodeCapture> get barcodesStream => captures.stream;
+
+  @override
+  Stream<TorchState> get torchStateStream => const Stream.empty();
+
+  @override
+  Stream<double> get zoomScaleStateStream => const Stream.empty();
+
+  @override
+  Future<MobileScannerViewAttributes> start(StartOptions options) async {
+    if (denyPermission) {
+      throw const MobileScannerException(
+        errorCode: MobileScannerErrorCode.permissionDenied,
+      );
+    }
+    return const MobileScannerViewAttributes(
+      cameraDirection: CameraFacing.back,
+      currentTorchMode: TorchState.off,
+      size: Size(480, 640),
+    );
+  }
+
+  @override
+  Widget buildCameraView() => const ColoredBox(color: Colors.black);
+
+  @override
+  Future<void> updateScanWindow(Rect? window) async {}
+
+  @override
+  Future<void> stop() async {}
+
+  @override
+  Future<void> dispose() async {}
 }
 
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {
@@ -192,6 +242,114 @@ void main() {
     await _waitFor(tester, _catalogueText('QSM-CIMENT-002'));
     expect(find.text('2 produit(s)'), findsOneWidget);
   });
+
+  testWidgets('Scan Android dans la fiche, le catalogue et la vente',
+      (tester) async {
+    const code = '000321';
+    final previousCamera = MobileScannerPlatform.instance;
+    final camera = _TestCamera();
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() async {
+      MobileScannerPlatform.instance = previousCamera;
+      await camera.captures.close();
+    });
+    await startApp(tester);
+    tester.view.physicalSize = const Size(360, 820);
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      final repository = ProductRepository();
+      for (final (sku, barcode) in [
+        ('AUTRE', 'X$code'),
+        ('DOUBLON-A', 'DUP'),
+        ('DOUBLON-B', 'DUP'),
+      ]) {
+        await repository.save(
+          sku: sku,
+          name: sku,
+          barcode: barcode,
+          unit: 'pièce',
+          purchasePrice: 0,
+          salePrice: 5,
+          minStock: 0,
+        );
+      }
+    });
+
+    final scanButton = find.byType(BarcodeScanButton);
+    final dialogScanButton =
+        find.descendant(of: find.byType(AlertDialog), matching: scanButton);
+    Future<void> openScanner(Finder button) async {
+      await _tap(tester, button);
+      await tester.pumpAndSettle();
+      expect(find.byType(MobileScanner), findsOneWidget);
+    }
+
+    await _openProductForm(tester);
+    await _fill(tester, 'Référence / SKU *', 'SCAN');
+    await _fill(tester, 'Désignation *', 'Article scanné');
+    await _fill(tester, 'Prix de vente', '18,50');
+    camera.denyPermission = true;
+    await openScanner(dialogScanButton);
+    expect(find.textContaining('Autorise QSM'), findsOneWidget);
+    await _tap(tester, find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('SCAN'), findsOneWidget);
+
+    camera.denyPermission = false;
+    await openScanner(dialogScanButton);
+    camera.report([code, 'DUP']);
+    await tester.pump();
+    expect(find.byType(MobileScanner), findsOneWidget);
+    camera.report([code]);
+    camera.report([code]);
+    await tester.pumpAndSettle();
+    expect(find.text('Nouveau produit').hitTestable(), findsOneWidget);
+    await _tap(tester, find.text('Enregistrer'));
+    await _waitFor(tester, _catalogueText('SCAN').hitTestable());
+    await tester.pumpAndSettle();
+    expect((await products(tester)).last['barcode'], code);
+
+    await openScanner(scanButton);
+    camera.report([code]);
+    await _waitFor(tester, find.text('1 produit(s)').hitTestable());
+    expect(_catalogueText('SCAN'), findsOneWidget);
+    expect(_catalogueText('AUTRE'), findsNothing);
+
+    await _tap(tester, find.text('Ventes'));
+    await _waitFor(tester, find.text('Nouvelle vente'));
+    await _tap(tester, find.text('Nouvelle vente'));
+    await tester.pumpAndSettle();
+    await _fill(tester, 'Numéro du document', 'SCAN-VTE');
+    await openScanner(dialogScanButton);
+    camera.report([code]);
+    await tester.pumpAndSettle();
+    expect(find.text('SCAN · Article scanné'), findsWidgets);
+    expect(
+      tester
+          .widget<TextFormField>(
+              find.widgetWithText(TextFormField, 'Prix unitaire'))
+          .initialValue,
+      '18.5',
+    );
+    for (final (detected, message) in [
+      ('INCONNU', 'Aucun produit actif'),
+      ('DUP', 'Plusieurs produits'),
+    ]) {
+      await openScanner(dialogScanButton);
+      camera.report([detected]);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(message), findsOneWidget);
+    }
+    await _tap(tester, find.text('Enregistrer'));
+    await _waitFor(tester, find.text('SCAN-VTE').hitTestable());
+    final lines = await tester.runAsync(() => database!.rawQuery('''
+      SELECT p.sku, l.unit_price FROM sales_document_lines l
+      JOIN products p ON p.id = l.product_id
+    '''));
+    expect(lines, [containsPair('sku', 'SCAN')]);
+    expect(lines!.single['unit_price'], 18.5);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('Refus des champs obligatoires vides et des prix invalides', (
     tester,

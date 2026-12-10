@@ -139,7 +139,7 @@ class SupplierReturnsPanel extends StatelessWidget {
                 title: Text("${row['number']} · ${row['product_name']}"),
                 subtitle: Text(
                     "${row['supplier_name']} · ${row['receipt_number']} · "
-                    "${quantityText(row['quantity'] as num)} · ${row['reason']}"),
+                    "${quantityText(row['quantity'] as num)} ${row['unit']} · ${row['reason']}"),
                 trailing: Text(formatAmount(row['credit_minor'] as int)),
               ),
           ]);
@@ -151,7 +151,7 @@ class SupplierReturnsPanel extends StatelessWidget {
     final options = rowOptions(
         lines,
         (row) => "${row['receipt_number']} · ${row['product_name']} · "
-            "${row['supplier_name']} · reste ${quantityText(row['remaining'] as num)}");
+            "${row['supplier_name']} · reste ${quantityText(row['remaining'] as num)} ${row['unit']}");
     var number = '', line = options.keys.first, reason = '';
     var count = 0.0;
     final key = const Uuid().v4();
@@ -161,7 +161,7 @@ class SupplierReturnsPanel extends StatelessWidget {
       workflowSelect('Ligne de réception', options, (value) => line = value!,
           initial: line),
       workflowNumber('Quantité retournée', (value) => count = value,
-          positive: true),
+          positive: true, helper: 'En unité de stock'),
       workflowText('Motif', (value) => reason = value, required: true),
     ], () async {
       await repository.post(number, line, count, reason, key);

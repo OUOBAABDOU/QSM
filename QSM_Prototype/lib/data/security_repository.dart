@@ -8,6 +8,22 @@ import 'package:uuid/uuid.dart';
 
 import 'operation_transaction.dart';
 
+const _auditFields = [
+  'id',
+  'actor_user_id',
+  'device_id',
+  'action',
+  'entity_type',
+  'entity_id',
+  'details_json',
+  'ip_address',
+  'created_at',
+  'previous_hash',
+];
+
+String _auditHash(Map<String, Object?> event) => sha256Text(
+    jsonEncode({for (final field in _auditFields) field: event[field]}));
+
 class QsmSession {
   QsmSession._(this.repository, this.userId, this.displayName, this.deviceId,
       this._token, this.expiresAt, Set<String> permissions)
@@ -62,8 +78,8 @@ Future<void> appendAudit(
     'created_at': utcNow(),
     'previous_hash': previous.isEmpty ? null : previous.single['event_hash'],
   };
-  await executor.insert(
-      'qsm_audit_log', {...event, 'event_hash': sha256Text(jsonEncode(event))});
+  await executor
+      .insert('qsm_audit_log', {...event, 'event_hash': _auditHash(event)});
 }
 
 class SecurityRepository {
@@ -341,4 +357,21 @@ class SecurityRepository {
       LEFT JOIN qsm_users u ON u.id = a.actor_user_id ORDER BY a.rowid DESC LIMIT 200
     ''');
   }
+
+  Future<({int checked, String? invalidEvent})> verifyAudit(QsmSession actor) =>
+      db.transaction((txn) async {
+        await actor.check('audit.read', executor: txn);
+        final events = await txn.query('qsm_audit_log', orderBy: 'rowid');
+        String? previous;
+        var checked = 0;
+        for (final event in events) {
+          final hash = event['event_hash'] as String;
+          if (event['previous_hash'] != previous || hash != _auditHash(event)) {
+            return (checked: checked, invalidEvent: event['id'] as String);
+          }
+          checked++;
+          previous = hash;
+        }
+        return (checked: checked, invalidEvent: null);
+      });
 }

@@ -126,7 +126,7 @@ class PosRepository {
             }
           }
         }
-        await SalesRepository(txn).validateSale(sale);
+        await SalesRepository(txn).validateSale(sale, actor: session);
         await txn.update(
             'sales_documents',
             {

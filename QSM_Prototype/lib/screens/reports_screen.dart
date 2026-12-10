@@ -4,13 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
-import '../data/money.dart';
+import '../core/format/qsm_money_formatter.dart';
 import '../data/security_repository.dart';
 import '../data/stock_repository.dart';
+import '../features/dashboard/presentation/dashboard_metrics.dart';
 import '../reporting/export/csv_report_exporter.dart';
 import '../reporting/models/report_models.dart';
 import '../reporting/repositories/sqlite_reporting_source.dart';
 import '../reporting/services/dashboard_service.dart';
+import '../shared/widgets/sync_status_badge.dart';
 import '../widgets/save_dialog.dart';
 import '../widgets/workflow_widgets.dart';
 
@@ -70,25 +72,32 @@ class _ReportsScreenState extends State<ReportsScreen> {
               workflowAction('Exporter les ventes CSV', Icons.download,
                   () => _export(context)),
           ], [
-            Text('Du ${_date(_from)} au ${_date(_last)}'),
-            if (sales != null) ...[
-              ListTile(
-                  title: Text(
-                      'Ventes nettes · ${formatAmount(sales.netAmountMinor)}'),
-                  subtitle: Text(
-                      '${sales.transactionCount} vente(s) · retours ${formatAmount(sales.refundAmountMinor)}'
-                      '${variation == null ? '' : ' · évolution ${variation.toStringAsFixed(1)} %'}')),
-              if (expenses != null)
-                ListTile(
-                    title:
-                        Text('Dépenses réglées · ${formatAmount(expenses)}')),
-            ],
-            if (report.customerReceivablesMinor case final int amount)
-              ListTile(
-                  title: Text('Créances clients · ${formatAmount(amount)}')),
-            if (report.supplierPayablesMinor case final int amount)
-              ListTile(
-                  title: Text('Dettes fournisseurs · ${formatAmount(amount)}')),
+            Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const QsmDataScopeBadge.local(),
+                Text(
+                  'Du ${MaterialLocalizations.of(context).formatShortDate(_from)} '
+                  'au ${MaterialLocalizations.of(context).formatShortDate(_last)}',
+                ),
+                Text(
+                  locations
+                          .where((row) => row['id'] == _location)
+                          .firstOrNull?['name'] as String? ??
+                      'Tous les emplacements',
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            DashboardMetricGrid(
+              metrics: DashboardMetric.fromReport(
+                report,
+                expensesMinor: expenses,
+                salesVariationPercent: variation,
+              ),
+            ),
             if (report.bestSellers case final List<ProductSalesRow> rows
                 when rows.isNotEmpty) ...[
               const Divider(),
@@ -99,7 +108,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     title: Text(row.productName),
                     subtitle: Text(quantityText(row.quantityMinor /
                         SqliteReportingSource.quantityScale)),
-                    trailing: Text(formatAmount(row.salesAmountMinor))),
+                    trailing: Text(QsmMoneyFormatter.formatMinor(
+                      row.salesAmountMinor,
+                      currencyCode: row.currencyCode,
+                    ))),
             ],
             const Divider(),
             Text('Alertes de stock',

@@ -114,7 +114,7 @@ class PosDialogs {
               rowOptions(
                   lines,
                   (row) =>
-                      "${row['sku']} · ${row['product_name']} · ${quantityText(row['quantity'] as num)}"),
+                      "${row['sku']} · ${row['product_name']} · ${quantityText(row['quantity'] as num)} ${row['unit']}"),
               (value) => line = value!,
               initial: line),
         ],
@@ -131,6 +131,7 @@ class PosDialogs {
     if (available.isEmpty)
       throw StateError('Cette ligne a déjà été entièrement retournée.');
     final cash = _cashOptions(sessions, document['location_id']);
+    final stockUnit = lines.firstWhere((row) => row['id'] == line)['unit'];
     var number = '',
         reason = '',
         part = '0',
@@ -144,7 +145,7 @@ class PosDialogs {
         i.toString(): [
           available[i]['lot_number'],
           available[i]['serial_number'],
-          'Reste ${quantityText(available[i]['remaining'] as num)}',
+          'Reste ${quantityText(available[i]['remaining'] as num)} $stockUnit',
         ].whereType<String>().join(' · '),
     };
     return workflowForm(context, 'Retour client', [
@@ -154,7 +155,7 @@ class PosDialogs {
           'Lot ou numéro de série', partOptions, (value) => part = value!,
           initial: part),
       workflowNumber('Quantité retournée', (value) => quantity = value,
-          initial: '1', positive: true),
+          initial: '1', positive: true, helper: 'En $stockUnit'),
       workflowSelect(
           'État du matériel',
           const {

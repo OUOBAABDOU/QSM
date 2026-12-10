@@ -8,10 +8,12 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:qsm/data/app_database.dart';
 import 'package:qsm/data/product_repository.dart';
 import 'package:qsm/data/purchase_repository.dart';
+import 'package:qsm/data/sales_repository.dart';
 import 'package:qsm/data/stock_repository.dart';
 import 'package:qsm/main.dart';
 import 'package:qsm/screens/home_screen.dart';
 import 'package:qsm/models/purchase_line_input.dart';
+import 'package:qsm/models/sale_line_input.dart';
 import 'package:sqflite/sqflite.dart';
 
 const _store = 'location_store_main';
@@ -97,27 +99,53 @@ void main() {
     return connection = AppDatabase.instance.db;
   }
 
-  for (final version in [1, 2]) {
+  for (final version in [1, 2, 18, 19, 20]) {
     test('Migration additive depuis la base v$version', () async {
       final db = await openDatabaseForTest(version: version);
       final productId = await _addProduct('QSM-MIG', 'Produit à conserver');
       final before = (await db.query('products')).single;
       final categories = await db.query('categories', orderBy: 'id');
-      if (version == 2) {
+      if (version >= 2) {
         await StockRepository()
             .receive(productId: productId, locationId: _store, quantity: 11);
       }
+      final oldSale = version == 20
+          ? await SalesRepository(db).createDocument(
+              number: 'VTE-AVANT-RESERVATIONS',
+              type: 'SALE',
+              locationId: _store,
+              channel: 'RETAIL',
+              paymentMode: 'CASH',
+              lines: [
+                SaleLineInput(productId: productId, quantity: 4, unitPrice: 60)
+              ],
+            )
+          : null;
       await db.close();
 
       final upgraded = await openDatabaseForTest();
       expect(await upgraded.getVersion(), AppDatabase.schemaVersion);
-      expect((await upgraded.query('products')).single, before);
+      expect((await upgraded.query('products')).single, {
+        ...before,
+        'wholesale_price': null,
+        'professional_price': null,
+      });
       expect(await upgraded.query('categories', orderBy: 'id'), categories);
       expect(await upgraded.rawQuery('PRAGMA foreign_key_check'), isEmpty);
       expect(await upgraded.query('purchase_orders'), isEmpty);
       expect(await StockRepository().locations(), hasLength(2));
       expect(await StockRepository().balance(productId, _store),
-          version == 2 ? 11 : 0);
+          version >= 2 ? 11 : 0);
+      expect(await upgraded.query('sale_stock_reservations'), isEmpty);
+      if (oldSale != null) {
+        final sales = SalesRepository(upgraded);
+        expect((await sales.listDocuments()).single,
+            containsPair('stock_reserved', 0));
+        await sales.reserveStock(oldSale);
+        expect((await sales.listDocuments()).single,
+            containsPair('stock_reserved', 1));
+        expect(await StockRepository().balance(productId, _store), 11);
+      }
     });
   }
 
@@ -270,7 +298,7 @@ void main() {
         tester, find.text('Fournisseur de vis · Réception partielle'));
     await tester.pumpAndSettle();
 
-    await tester.pageBack();
+    await _tap(tester, find.byType(BackButton));
     await tester.pumpAndSettle();
     await _tap(tester, find.text('Stocks'));
     await _waitFor(tester, find.text('4.5 pièce'));

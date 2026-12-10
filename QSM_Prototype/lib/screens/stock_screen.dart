@@ -231,6 +231,35 @@ class _StockScreenState extends State<StockScreen> {
       return const Center(
           child:
               Text('Créez un produit dans le catalogue pour gérer son stock.'));
+    return LayoutBuilder(builder: (context, constraints) {
+      if (constraints.maxWidth >= 650) return _balanceTable(rows);
+      return ListView.separated(
+        itemCount: rows.length,
+        separatorBuilder: (context, index) => const Divider(height: 1),
+        itemBuilder: (context, index) {
+          final row = rows[index];
+          final unit = row['unit'];
+          final physical = quantityText(row['quantity'] as num);
+          final reserved = quantityText(row['reserved_quantity'] as num);
+          final available = quantityText(row['available_quantity'] as num);
+          final minimum = quantityText(row['min_stock'] as num);
+          return ListTile(
+            title: Text("${row['sku']} · ${row['name']}"),
+            subtitle: Text(
+              "${row['location_name']}\n"
+              'Physique $physical $unit · Réservé $reserved · Disponible $available\n'
+              'Seuil $minimum${_belowMinimum(row) ? ' · Stock bas' : ''}',
+            ),
+          );
+        },
+      );
+    });
+  }
+
+  bool _belowMinimum(Map<String, Object?> row) =>
+      (row['available_quantity'] as num) <= (row['min_stock'] as num);
+
+  Widget _balanceTable(List<Map<String, Object?>> rows) {
     return SingleChildScrollView(
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
@@ -239,7 +268,9 @@ class _StockScreenState extends State<StockScreen> {
             DataColumn(label: Text('Référence')),
             DataColumn(label: Text('Produit')),
             DataColumn(label: Text('Emplacement')),
-            DataColumn(label: Text('Quantité'), numeric: true),
+            DataColumn(label: Text('Physique'), numeric: true),
+            DataColumn(label: Text('Réservé'), numeric: true),
+            DataColumn(label: Text('Disponible'), numeric: true),
             DataColumn(label: Text('Seuil'), numeric: true),
             DataColumn(label: Text('Alerte')),
           ],
@@ -251,8 +282,10 @@ class _StockScreenState extends State<StockScreen> {
               DataCell(Text(row['name'] as String)),
               DataCell(Text(row['location_name'] as String)),
               DataCell(Text("${quantityText(quantity)} ${row['unit']}")),
+              DataCell(Text(quantityText(row['reserved_quantity'] as num))),
+              DataCell(Text(quantityText(row['available_quantity'] as num))),
               DataCell(Text(quantityText(minimum))),
-              DataCell(Text(quantity <= minimum ? 'Stock bas' : 'OK')),
+              DataCell(Text(_belowMinimum(row) ? 'Stock bas' : 'OK')),
             ]);
           }).toList(),
         ),

@@ -1,6 +1,27 @@
 import 'package:sqflite/sqflite.dart';
 
 class SalesDatabaseMigration {
+  static Future<void> migrateV20ToV21(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE sale_stock_reservations (
+        id TEXT PRIMARY KEY,
+        sale_line_id TEXT NOT NULL REFERENCES sales_document_lines(id) ON DELETE CASCADE,
+        lot_id TEXT REFERENCES stock_lots(id),
+        serial_id TEXT UNIQUE REFERENCES stock_serial_numbers(id),
+        quantity REAL NOT NULL CHECK(quantity > 0 AND (serial_id IS NULL OR quantity = 1))
+      )
+    ''');
+    await db.execute(
+        'CREATE INDEX idx_sale_reservations_line ON sale_stock_reservations(sale_line_id)');
+    await db.execute('''
+      CREATE VIEW sale_reserved_stock AS
+      SELECT l.product_id, d.location_id, r.lot_id, r.serial_id, r.quantity
+      FROM sale_stock_reservations r
+      JOIN sales_document_lines l ON l.id = r.sale_line_id
+      JOIN sales_documents d ON d.id = l.document_id
+    ''');
+  }
+
   static Future<void> migrateV3ToV4(DatabaseExecutor db) async {
     await db.execute('''
       CREATE TABLE customers (

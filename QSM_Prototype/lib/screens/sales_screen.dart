@@ -3,12 +3,21 @@ import 'package:flutter/material.dart';
 import '../data/app_database.dart';
 import '../data/money.dart';
 import '../data/pos_repository.dart';
+import '../data/product_repository.dart';
+import '../data/product_units_repository.dart';
 import '../data/sales_repository.dart';
+import '../models/commercial_document.dart';
+import '../models/product.dart';
+import '../models/product_unit.dart';
 import '../data/stock_repository.dart';
 import '../models/sale_line_input.dart';
+import '../models/sale_tariff.dart';
+import '../widgets/barcode_scan_button.dart';
+import '../widgets/product_unit_picker.dart';
 import '../widgets/save_dialog.dart';
 import '../widgets/session_scope.dart';
 import '../widgets/workflow_widgets.dart';
+import 'commercial_document_screen.dart';
 import 'pos_dialogs.dart';
 
 const _channels = {'RETAIL': 'Détail', 'WHOLESALE': 'Gros'};
@@ -18,7 +27,8 @@ const _customerTypes = {'INDIVIDUAL': 'Particulier', 'COMPANY': 'Entreprise'};
 typedef _SalesView = ({
   List<DatabaseRow> documents,
   Map<String, String> customers,
-  Map<String, String> products,
+  Map<String, Product> products,
+  Map<String, List<ProductUnit>> conversions,
   Map<String, String> locations,
 });
 
@@ -33,18 +43,19 @@ class SalesScreen extends StatelessWidget {
       title: 'Ventes, devis et point de vente',
       writePermission: 'sales.create',
       load: () async {
-        final (documents, customers, products, locations) = await (
+        final (documents, customers, products, locations, conversions) = await (
           sales.listDocuments(),
           sales.searchCustomers(''),
-          stock.products(),
+          ProductRepository(executor: sales.db).list(),
           stock.locations(),
+          ProductUnitsRepository(AppDatabase.instance.db).byProduct(),
         ).wait;
         return (
           documents: documents,
           customers: rowOptions(
               customers, (row) => "${row['customer_code']} · ${row['name']}"),
-          products:
-              rowOptions(products, (row) => "${row['sku']} · ${row['name']}"),
+          products: {for (final product in products) product.id: product},
+          conversions: conversions,
           locations: rowOptions(locations, (row) => row['name'] as String),
         );
       },
@@ -79,6 +90,8 @@ class SalesScreen extends StatelessWidget {
               subtitle: Text([
                 doc['document_type'] == 'SALE' ? 'Vente' : 'Devis',
                 _status(doc['status']),
+                if (doc['stock_reserved'] == 1) 'Stock réservé',
+                SaleTariff.fromCode(doc['pricing_tier'])?.label,
                 doc['customer_name'] ?? 'Client de passage',
                 doc['location_name'],
               ].whereType<String>().join(' · ')),
@@ -139,69 +152,143 @@ class SalesScreen extends StatelessWidget {
     final lines = [
       _SaleLine(data.products.length == 1 ? data.products.keys.single : null)
     ];
+    final productOptions = {
+      for (final product in data.products.values)
+        product.id: '${product.sku} · ${product.name}',
+    };
+    var tariff = SaleTariff.retail;
+
+    Widget lineFields(_SaleLine line, StateSetter refresh) {
+      final product = data.products[line.product];
+      final unit = line.unit;
+      final catalogPrice = product?.priceFor(tariff);
+      final suggestion =
+          catalogPrice == null ? null : catalogPrice * (unit?.stockFactor ?? 1);
+      final price = suggestion != null &&
+              suggestion.isFinite &&
+              (suggestion > 0 || catalogPrice == 0)
+          ? suggestion
+          : null;
+      final conversions = data.conversions[line.product] ?? const [];
+      return Column(
+        key: ObjectKey(line),
+        spacing: 8,
+        children: [
+          const Divider(),
+          Row(children: [
+            Expanded(
+              child: KeyedSubtree(
+                key: ValueKey(line.product),
+                child: workflowSelect(
+                    'Produit', productOptions, (value) => line.product = value,
+                    initial: line.product,
+                    changed: (value) =>
+                        refresh(() => line.selectProduct(value))),
+              ),
+            ),
+            if (BarcodeScanButton.isSupported)
+              BarcodeScanButton(onScanned: (code) {
+                final matches = data.products.values
+                    .where((product) => product.barcode == code)
+                    .toList();
+                refresh(() {
+                  if (matches.length == 1) {
+                    line.selectProduct(matches.single.id);
+                  } else {
+                    line.scanError = matches.isEmpty
+                        ? 'Aucun produit actif ne correspond à ce code.'
+                        : 'Plusieurs produits correspondent à ce code. Choisis le produit dans la liste.';
+                  }
+                });
+              }),
+            if (lines.length > 1)
+              IconButton(
+                tooltip: 'Retirer cette ligne',
+                onPressed: () => refresh(() => lines.remove(line)),
+                icon: const Icon(Icons.remove_circle_outline),
+              ),
+          ]),
+          if (line.scanError case final message?)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Semantics(liveRegion: true, child: Text(message)),
+            ),
+          if (product != null && conversions.isNotEmpty)
+            ProductUnitPicker(
+              key: ValueKey(product.id),
+              label: 'Unité de vente',
+              stockUnit: product.unit,
+              units: conversions,
+              selected: unit,
+              onChanged: (unit) => refresh(() => line.unit = unit),
+            ),
+          Row(spacing: 8, children: [
+            Expanded(
+                child: workflowNumber(
+                    'Quantité', (value) => line.quantity = value,
+                    initial: '1', positive: true)),
+            Expanded(
+                child: KeyedSubtree(
+              key: ValueKey((line.product, unit?.id, tariff)),
+              child: workflowNumber(
+                  'Prix unitaire', (value) => line.price = value,
+                  initial: price?.toString(),
+                  helper: unit == null ? null : 'Pour 1 ${unit.name}'),
+            )),
+          ]),
+          if (product != null && price == null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text('Saisis le prix pour le tarif « ${tariff.label} ».'),
+            ),
+          Row(spacing: 8, children: [
+            Expanded(
+                child: workflowNumber(
+                    'Remise (%)', (value) => line.discount = value,
+                    initial: '0', maximum: 100)),
+            Expanded(
+                child: workflowNumber('Taxe (%)', (value) => line.tax = value,
+                    initial: '0', maximum: 100)),
+          ]),
+        ],
+      );
+    }
+
     final saved = await workflowForm(
         context, isSale ? 'Nouvelle vente' : 'Nouveau devis', [
       workflowText('Numéro du document', (value) => number = value,
           required: true),
       workflowSelect('Client', data.customers, (value) => customer = value,
           emptyLabel: 'Client de passage'),
-      if (isSale) ...sale.fields,
+      if (isSale) ...sale.fields(),
       StatefulBuilder(
-          builder: (context, setLines) => Column(
-                children: [
-                  for (final line in lines)
-                    Column(
-                      key: ObjectKey(line),
-                      spacing: 8,
-                      children: [
-                        const Divider(),
-                        Row(children: [
-                          Expanded(
-                              child: workflowSelect('Produit', data.products,
-                                  (value) => line.product = value,
-                                  initial: line.product,
-                                  changed: (value) => line.product = value)),
-                          if (lines.length > 1)
-                            IconButton(
-                              tooltip: 'Retirer cette ligne',
-                              onPressed: () => setLines(() {
-                                lines.remove(line);
-                              }),
-                              icon: const Icon(Icons.remove_circle_outline),
-                            ),
-                        ]),
-                        Row(spacing: 8, children: [
-                          Expanded(
-                              child: workflowNumber(
-                                  'Quantité', (value) => line.quantity = value,
-                                  initial: '1', positive: true)),
-                          Expanded(
-                              child: workflowNumber('Prix unitaire',
-                                  (value) => line.price = value)),
-                        ]),
-                        Row(spacing: 8, children: [
-                          Expanded(
-                              child: workflowNumber('Remise (%)',
-                                  (value) => line.discount = value,
-                                  initial: '0', maximum: 100)),
-                          Expanded(
-                              child: workflowNumber(
-                                  'Taxe (%)', (value) => line.tax = value,
-                                  initial: '0', maximum: 100)),
-                        ]),
-                      ],
-                    ),
-                  Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        onPressed: () => setLines(() {
-                          lines.add(_SaleLine(null));
-                        }),
-                        icon: const Icon(Icons.add),
-                        label: const Text('Ajouter une ligne'),
-                      )),
-                ],
-              )),
+        builder: (context, setLines) => Column(
+          spacing: 8,
+          children: [
+            DropdownButtonFormField<SaleTariff>(
+              initialValue: tariff,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Tarif de vente'),
+              items: [
+                for (final choice in SaleTariff.values)
+                  DropdownMenuItem(value: choice, child: Text(choice.label)),
+              ],
+              onChanged: (value) {
+                if (value != null) setLines(() => tariff = value);
+              },
+            ),
+            for (final line in lines) lineFields(line, setLines),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => setLines(() => lines.add(_SaleLine(null))),
+                icon: const Icon(Icons.add),
+                label: const Text('Ajouter une ligne'),
+              ),
+            ),
+          ],
+        ),
+      ),
       workflowText('Notes', (value) => notes = value),
     ], () async {
       await sales.createDocument(
@@ -209,7 +296,7 @@ class SalesScreen extends StatelessWidget {
         type: isSale ? 'SALE' : 'QUOTE',
         customerId: customer,
         locationId: isSale ? sale.location : null,
-        channel: isSale ? sale.channel : null,
+        tariff: tariff,
         paymentMode: isSale ? sale.mode : null,
         notes: nonEmpty(notes),
         lines: [
@@ -218,6 +305,7 @@ class SalesScreen extends StatelessWidget {
                 productId: line.product!,
                 quantity: line.quantity,
                 unitPrice: line.price,
+                conversionId: line.unit?.id,
                 discountRate: line.discount,
                 taxRate: line.tax),
         ],
@@ -230,6 +318,7 @@ class SalesScreen extends StatelessWidget {
       DatabaseRow doc, _SalesView data, VoidCallback reload) async {
     try {
       final id = doc['id'] as String;
+      final tariff = SaleTariff.fromCode(doc['pricing_tier']);
       final session = SessionScope.of(context);
       final lines = await sales.documentLines(id);
       final pos = session == null ? null : PosRepository(session);
@@ -238,6 +327,7 @@ class SalesScreen extends StatelessWidget {
           : await pos.returns(id);
       if (!context.mounted) return;
       final isSale = doc['document_type'] == 'SALE';
+      final hasReservation = doc['stock_reserved'] == 1;
       final canAct = doc['status'] == 'DRAFT' &&
           (session?.can('sales.create') ?? true) &&
           (isSale || data.locations.isNotEmpty);
@@ -245,6 +335,10 @@ class SalesScreen extends StatelessWidget {
           doc['status'] == 'VALIDATED' &&
           lines.isNotEmpty &&
           (session?.can('sales.return') ?? false);
+      final canIssue = isSale &&
+          doc['status'] == 'VALIDATED' &&
+          session != null &&
+          session.can('documents.issue');
       final act = await showDialog<String>(
         context: context,
         builder: (dialog) => AlertDialog(
@@ -258,26 +352,47 @@ class SalesScreen extends StatelessWidget {
                   children: [
                     Text([
                       _status(doc['status']),
+                      if (hasReservation) 'Stock réservé',
                       doc['customer_name'],
                       doc['location_name'],
-                      _channels[doc['sale_channel']],
+                      tariff == null
+                          ? _channels[doc['sale_channel']]
+                          : 'Tarif · ${tariff.label}',
                       _paymentModes[doc['payment_mode']]
                     ].whereType<String>().join(' · ')),
-                    for (final line in lines)
+                    for (final (line, unit) in lines
+                        .map((line) => (line, OrderLineUnit.fromRow(line))))
                       ListTile(
                         contentPadding: EdgeInsets.zero,
                         title: Text(line['product_name'] as String),
                         subtitle: Text(
-                            "${quantityText(line['quantity'] as num)} ${line['unit']}"),
+                            "${quantityText(unit.enteredQuantity ?? line['quantity'] as num)} ${unit.name}"),
                         trailing: Text(formatAmount(
                             amountInMinorUnits(line['line_total'] as num))),
                       ),
                     Text(
                         "Total ${formatAmount(amountInMinorUnits(doc['grand_total'] as num))}"),
+                    if (canIssue)
+                      workflowAction(
+                        'Facture PDF',
+                        Icons.picture_as_pdf_outlined,
+                        () => openCommercialDocument(dialog, session,
+                            CommercialDocumentKind.invoice, id),
+                      ),
                     for (final item in returns)
                       ListTile(
                         title: Text(
                             "Retour ${item['number']} · ${item['product_name']}"),
+                        subtitle: canIssue && canReturn
+                            ? const Text('Ouvrir l’avoir PDF')
+                            : null,
+                        onTap: canIssue && canReturn
+                            ? () => openCommercialDocument(
+                                dialog,
+                                session,
+                                CommercialDocumentKind.creditNote,
+                                item['id'] as String)
+                            : null,
                         trailing:
                             Text(formatAmount(item['credit_minor'] as int)),
                       ),
@@ -288,6 +403,13 @@ class SalesScreen extends StatelessWidget {
             TextButton(
                 onPressed: () => Navigator.pop(dialog),
                 child: const Text('Fermer')),
+            if (isSale && canAct)
+              OutlinedButton(
+                onPressed: () => Navigator.pop(
+                    dialog, hasReservation ? 'RELEASE' : 'RESERVE'),
+                child: Text(
+                    hasReservation ? 'Libérer le stock' : 'Réserver le stock'),
+              ),
             if (canAct)
               FilledButton(
                   onPressed: () => Navigator.pop(dialog, 'VALIDATE'),
@@ -301,6 +423,24 @@ class SalesScreen extends StatelessWidget {
         ),
       );
       if (act == null || !context.mounted) return;
+      if (act == 'RESERVE' || act == 'RELEASE') {
+        final reserve = act == 'RESERVE';
+        final saved = await workflowForm(
+          context,
+          reserve ? 'Réserver le stock' : 'Libérer le stock',
+          [
+            Text(reserve
+                ? 'Les quantités de cette vente seront réservées à son emplacement. La sortie physique sera enregistrée à la validation.'
+                : 'Les quantités de cette vente seront de nouveau disponibles pour les autres opérations.'),
+          ],
+          () => reserve
+              ? sales.reserveStock(id, actor: session)
+              : sales.releaseStock(id, actor: session),
+          submitLabel: reserve ? 'Réserver' : 'Libérer',
+        );
+        if (saved) reload();
+        return;
+      }
       if (act == 'RETURN' && pos != null) {
         if (await PosDialogs(pos).customerReturn(context, doc, lines)) reload();
         return;
@@ -326,13 +466,14 @@ class SalesScreen extends StatelessWidget {
       if (await workflowForm(context, 'Convertir en vente', [
         workflowText('Numéro de vente', (value) => number = value,
             required: true),
-        ...sale.fields,
+        if (tariff != null) Text('Tarif du devis · ${tariff.label}'),
+        ...sale.fields(includeChannel: tariff == null),
       ], () async {
         await sales.convertQuoteToSale(
             quoteId: id,
             saleNumber: number,
             locationId: sale.location!,
-            channel: sale.channel,
+            channel: tariff == null ? sale.channel : null,
             paymentMode: sale.mode);
       }, submitLabel: 'Convertir')) reload();
     } catch (error) {
@@ -348,12 +489,14 @@ class _SaleSettings {
   String? location;
   String channel = 'RETAIL', mode = 'CASH';
 
-  List<Widget> get fields => [
+  List<Widget> fields({bool includeChannel = false}) => [
         workflowSelect(
             'Emplacement de vente', locations, (value) => location = value,
             initial: locations.keys.firstOrNull),
-        workflowSelect('Canal de vente', _channels, (value) => channel = value!,
-            initial: channel),
+        if (includeChannel)
+          workflowSelect(
+              'Canal de vente', _channels, (value) => channel = value!,
+              initial: channel),
         workflowSelect('Mode de vente', _paymentModes, (value) => mode = value!,
             initial: mode),
       ];
@@ -363,5 +506,13 @@ class _SaleLine {
   _SaleLine(this.product);
 
   String? product;
+  ProductUnit? unit;
+  String? scanError;
   double quantity = 1, price = 0, discount = 0, tax = 0;
+
+  void selectProduct(String? id) {
+    if (product != id) unit = null;
+    product = id;
+    scanError = null;
+  }
 }

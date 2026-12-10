@@ -24,20 +24,70 @@ class StockLedger {
   static Future<List<StockPortion>> available(
       DatabaseExecutor db, String productId, String locationId) async {
     final rows = await db.rawQuery('''
+      WITH reserved AS (
+        SELECT lot_id, serial_id, SUM(quantity) AS quantity
+        FROM sale_reserved_stock WHERE product_id = ? AND location_id = ?
+        GROUP BY lot_id, serial_id
+      )
       SELECT m.lot_id, m.serial_id,
         SUM(CASE WHEN m.to_location_id = ? THEN m.quantity ELSE 0 END -
-            CASE WHEN m.from_location_id = ? THEN m.quantity ELSE 0 END) AS amount
+            CASE WHEN m.from_location_id = ? THEN m.quantity ELSE 0 END) -
+          COALESCE(r.quantity, 0) AS amount
       FROM stock_movements m LEFT JOIN stock_lots l ON l.id = m.lot_id
+      LEFT JOIN reserved r ON r.lot_id IS m.lot_id AND r.serial_id IS m.serial_id
       WHERE m.product_id = ? AND (m.from_location_id = ? OR m.to_location_id = ?)
       GROUP BY m.lot_id, m.serial_id HAVING amount > 0
       ORDER BY (m.serial_id IS NOT NULL), (m.lot_id IS NOT NULL),
         (l.expiry_date IS NULL), l.expiry_date, l.received_at, m.serial_id
-    ''', [locationId, locationId, productId, locationId, locationId]);
+    ''', [
+      productId,
+      locationId,
+      locationId,
+      locationId,
+      productId,
+      locationId,
+      locationId
+    ]);
     return rows
         .map((row) => StockPortion((row['amount'] as num).toDouble(),
             lotId: row['lot_id'] as String?,
             serialId: row['serial_id'] as String?))
         .toList();
+  }
+
+  static Future<List<StockPortion>> allocate(
+    DatabaseExecutor db, {
+    required String productId,
+    required String locationId,
+    required double quantity,
+    bool selectLot = false,
+    String? lotId,
+    bool selectSerial = false,
+    String? serialId,
+  }) async {
+    if (!quantity.isFinite || quantity <= 0)
+      throw ArgumentError('Quantité positive obligatoire.');
+    await requireLocation(db, locationId);
+    final buckets = await available(db, productId, locationId);
+    final portions = <StockPortion>[];
+    var remaining = quantity;
+    final tolerance = quantity * 1e-12;
+    for (final bucket in buckets) {
+      if ((selectLot && lotId != bucket.lotId) ||
+          (selectSerial && serialId != bucket.serialId)) continue;
+      if (bucket.serialId != null && remaining < 1 - tolerance) continue;
+      final used =
+          bucket.serialId == null ? min(bucket.quantity, remaining) : 1.0;
+      portions.add(
+          StockPortion(used, lotId: bucket.lotId, serialId: bucket.serialId));
+      remaining -= used;
+      if (remaining <= tolerance) break;
+    }
+    if (portions.isEmpty || remaining > tolerance) {
+      throw StateError(
+          'Stock disponible insuffisant ou article sérialisé à traiter à l’unité.');
+    }
+    return portions;
   }
 
   static Future<List<StockPortion>> withdraw(
@@ -55,28 +105,14 @@ class StockLedger {
     bool selectSerial = false,
     String? serialId,
   }) async {
-    if (!quantity.isFinite || quantity <= 0)
-      throw ArgumentError('Quantité positive obligatoire.');
-    await requireLocation(txn, locationId);
-    final buckets = await available(txn, productId, locationId);
-    final portions = <StockPortion>[];
-    var remaining = quantity;
-    final tolerance = quantity * 1e-12;
-    for (final bucket in buckets) {
-      if ((selectLot && lotId != bucket.lotId) ||
-          (selectSerial && serialId != bucket.serialId)) continue;
-      if (bucket.serialId != null && remaining < 1 - tolerance) continue;
-      final used =
-          bucket.serialId == null ? min(bucket.quantity, remaining) : 1.0;
-      portions.add(
-          StockPortion(used, lotId: bucket.lotId, serialId: bucket.serialId));
-      remaining -= used;
-      if (remaining <= tolerance) break;
-    }
-    if (portions.isEmpty || remaining > tolerance) {
-      throw StateError(
-          'Stock insuffisant ou article sérialisé à déplacer à l’unité.');
-    }
+    final portions = await allocate(txn,
+        productId: productId,
+        locationId: locationId,
+        quantity: quantity,
+        selectLot: selectLot,
+        lotId: lotId,
+        selectSerial: selectSerial,
+        serialId: serialId);
     for (final portion in portions) {
       final serial = portion.serialId;
       if (serial != null) {
