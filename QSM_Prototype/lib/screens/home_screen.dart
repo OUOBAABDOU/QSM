@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../data/local_backup_repository.dart';
 import '../data/product_repository.dart';
+import '../data/store_offline_migration.dart';
 import '../imports/import_model.dart';
 import '../models/product.dart';
 import '../shared/widgets/adaptive_scaffold.dart';
@@ -14,6 +15,7 @@ import 'advanced_stock_screen.dart';
 import 'cash_screen.dart';
 import 'contacts_screen.dart';
 import 'deliveries_screen.dart';
+import 'product_label_screen.dart';
 import 'purchase_screen.dart';
 import 'reports_screen.dart';
 import 'sales_screen.dart';
@@ -110,6 +112,24 @@ class _HomeScreenState extends State<HomeScreen> {
     if (saved == true) _refresh();
   }
 
+  Future<void> _labelProduct(Product product) async {
+    final session = SessionScope.of(context);
+    if (session == null) return;
+    try {
+      final code = await _repo.labelCode(product.id, session);
+      if (!mounted) return;
+      await Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => ProductLabelScreen(product: product, code: code),
+      ));
+      if (mounted) await _refresh();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
   Future<void> _addCategory() async {
     var draftName = '';
     final name = await showDialog<String>(
@@ -179,6 +199,7 @@ class _HomeScreenState extends State<HomeScreen> {
       'settings.manage',
       'backup.manage',
       manageImportsPermission,
+      manageStoreSyncPermission,
     ];
 
     _HomeModule module(
@@ -198,8 +219,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final modules = [
       if (can('stock.read'))
-        module('stock', 'Stocks', Icons.warehouse_outlined, const StockScreen(),
-            'stock.read'),
+        module('stock', 'Stocks', Icons.warehouse_outlined,
+            StockScreen(session: session), 'stock.read'),
       if (can('sales.read'))
         module('sales', 'Ventes', Icons.point_of_sale, const SalesScreen(),
             'sales.read'),
@@ -218,9 +239,10 @@ class _HomeScreenState extends State<HomeScreen> {
       if (session != null && can('stock.read'))
         module('advanced-stock', 'Stocks avancés', Icons.inventory_outlined,
             AdvancedStockScreen(session: session), 'stock.read'),
-      if (session != null && can('contacts.manage'))
+      if (session != null && (can('contacts.manage') || can('customers.manage')))
         module('contacts', 'Contacts', Icons.contacts_outlined,
-            ContactsScreen(session: session), 'contacts.manage'),
+            ContactsScreen(session: session),
+            can('contacts.manage') ? 'contacts.manage' : 'customers.manage'),
       if (session != null && can('reports.read'))
         module('reports', 'Rapports', Icons.bar_chart,
             ReportsScreen(session: session), 'reports.read'),
@@ -456,13 +478,23 @@ class _HomeScreenState extends State<HomeScreen> {
           for (final product in _products)
             DataRow(cells: [
               DataCell(Text(product.sku)),
-              DataCell(Text(product.name)),
+              DataCell(Text(product.name),
+                  onTap:
+                      canManageProducts || product.barcode?.isNotEmpty == true
+                          ? () => _labelProduct(product)
+                          : null),
               DataCell(Text(product.categoryName ?? '—')),
               DataCell(Text(product.unit)),
               DataCell(Text(product.salePrice.toStringAsFixed(2))),
               DataCell(Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (canManageProducts || product.barcode?.isNotEmpty == true)
+                    IconButton(
+                      tooltip: 'Étiquette Code 128',
+                      onPressed: () => _labelProduct(product),
+                      icon: const Icon(Icons.qr_code_2),
+                    ),
                   if (canManageProducts) ...[
                     IconButton(
                       tooltip: 'Modifier',

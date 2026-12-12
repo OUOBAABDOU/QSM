@@ -1,14 +1,20 @@
 import 'package:flutter/material.dart';
+import 'package:uuid/uuid.dart';
 
+import '../core/format/qsm_money_formatter.dart';
 import '../data/app_database.dart';
 import '../data/cash_repository.dart';
 import '../data/expense_repository.dart';
+import '../data/mobile_store_scope.dart';
 import '../data/money.dart';
+import '../data/store_offline_stock.dart';
+import '../data/store_sync_repository.dart';
 import '../models/commercial_document.dart';
 import '../data/sales_repository.dart';
 import '../models/cash_payment_input.dart';
 import '../widgets/workflow_widgets.dart';
 import '../widgets/session_scope.dart';
+import '../widgets/store_sync_panel.dart';
 import 'expense_and_supplier_return_screens.dart';
 import 'commercial_document_screen.dart';
 
@@ -18,12 +24,21 @@ class CashScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cash = CashRepository(AppDatabase.instance.db);
-    return WorkflowPage<(List<DatabaseRow>, List<DatabaseRow>)>(
+    final actor = SessionScope.of(context);
+    final sync =
+        actor == null ? null : StoreSyncRepository(actor, forCash: true);
+    return WorkflowPage<
+        (List<DatabaseRow>, List<DatabaseRow>, StoreSyncStatus?)>(
       title: 'Caisse',
       writePermission: 'cash.manage',
-      load: () => (cash.registers(), cash.sessions()).wait,
+      refresh: sync == null ? null : StoreSyncRepository.updates,
+      load: () async {
+        final (registers, sessions) =
+            await (cash.registers(), cash.sessions()).wait;
+        return (registers, sessions, await sync?.status());
+      },
       content: (context, data, reload) {
-        final (registers, sessions) = data;
+        final (registers, sessions, status) = data;
         return workflowList([
           workflowAction(
               'Ouvrir une session',
@@ -34,6 +49,12 @@ class CashScreen extends StatelessWidget {
           workflowAction('Nouvelle caisse', Icons.add_business_outlined,
               () => _register(context, cash, reload)),
         ], [
+          if (status != null) ...[
+            StoreSyncPanel(status: status, repository: sync!, reload: reload),
+            const SizedBox(height: 16),
+            Text('Sessions de cet appareil',
+                style: Theme.of(context).textTheme.titleMedium),
+          ],
           if (sessions.isEmpty)
             const ListTile(title: Text('Aucune session de caisse.')),
           for (final session in sessions)
@@ -51,6 +72,31 @@ class CashScreen extends StatelessWidget {
                 reload();
               },
             ),
+          if (status != null && status.payments.isNotEmpty) ...[
+            const Divider(),
+            Text('Derniers encaissements partagés',
+                style: Theme.of(context).textTheme.titleMedium),
+            for (final payment in status.payments) StoreSharedPayment(payment),
+          ],
+          if (status?.ready == true &&
+              status!.link?.role != 'STOCK_KEEPER') ...[
+            const Divider(),
+            Text('Quantités vendables par caisse',
+                style: Theme.of(context).textTheme.titleMedium),
+            if (status.quotas.isEmpty)
+              const ListTile(
+                  subtitle: Text(
+                      'Demande une attribution au responsable, puis synchronise cette caisse.')),
+            for (final quota in status.quotas)
+              ListTile(
+                title: Text("${quota['sku']} · ${quota['name']}"),
+                subtitle: Text(
+                    "${quota['register_name']} · ${quota['location_name']}"),
+                trailing: Text(quota['valid'] == 1
+                    ? "${StoreOfflineStock.quantityText(quota['remaining'] as int)} ${quota['unit']}"
+                    : 'À valider'),
+              ),
+          ],
         ]);
       },
     );
@@ -62,7 +108,7 @@ class CashScreen extends StatelessWidget {
     if (await workflowForm(context, 'Nouvelle caisse', [
       workflowText('Nom de la caisse', (value) => name = value, required: true),
     ], () async {
-      await cash.createRegister(name: name);
+      await cash.createRegister(name: name, actor: SessionScope.of(context));
     })) reload();
   }
 
@@ -77,7 +123,9 @@ class CashScreen extends StatelessWidget {
       workflowMoney('Fond de caisse', (value) => opening = value, initial: 0),
     ], () async {
       await cash.openSession(
-          cashRegisterId: register, openingAmountMinor: opening);
+          cashRegisterId: register,
+          openingAmountMinor: opening,
+          actor: SessionScope.of(context));
     }, submitLabel: 'Ouvrir')) reload();
   }
 }
@@ -85,6 +133,7 @@ class CashScreen extends StatelessWidget {
 typedef _SessionData = ({
   DatabaseRow session,
   List<DatabaseRow> transactions,
+  List<DatabaseRow> creditSubmissions,
   int expected
 });
 
@@ -98,16 +147,19 @@ class _SessionScreen extends StatelessWidget {
   Widget build(BuildContext context) => WorkflowPage<_SessionData>(
         title: 'Session de caisse',
         writePermission: 'cash.manage',
+        refresh: StoreSyncRepository.updates,
         load: () async {
-          final (sessions, transactions, expected) = await (
+          final (sessions, transactions, submissions, expected) = await (
             cash.sessions(),
             cash.transactions(sessionId),
+            cash.creditSubmissions(sessionId),
             cash.expectedCashBalance(sessionId),
           ).wait;
           return (
             session:
                 sessions.firstWhere((session) => session['id'] == sessionId),
             transactions: transactions,
+            creditSubmissions: submissions,
             expected: expected
           );
         },
@@ -150,6 +202,18 @@ class _SessionScreen extends StatelessWidget {
                   subtitle:
                       Text('Écart  ${formatAmount(counted - data.expected)}')),
             const Divider(),
+            for (final item in data.creditSubmissions)
+              ListTile(
+                leading: Icon(item['state'] == 'REVIEW'
+                    ? Icons.warning_amber_outlined
+                    : Icons.sync),
+                title: Text("Crédit · ${item['reference']}"),
+                subtitle: Text(switch (item['state']) {
+                  'REVIEW' => "À vérifier · ${item['review_reason']}",
+                  'SYNCED' => 'Confirmé par l’hôte · inscription en caisse en cours',
+                  _ => 'En attente de confirmation',
+                }),
+              ),
             if (data.transactions.isEmpty)
               const ListTile(title: Text('Aucun mouvement.')),
             for (final row in data.transactions)
@@ -186,24 +250,37 @@ class _SessionScreen extends StatelessWidget {
 
   Future<void> _payment(
       BuildContext context, String register, VoidCallback reload) async {
+    final actor = SessionScope.of(context);
     try {
-      final (sales, customers) = await (
+      final (sales, customers, scope) = await (
         cash.receivableSales(),
         SalesRepository(cash.db).searchCustomers(''),
+        MobileStoreScope.of(cash.db),
       ).wait;
       if (!context.mounted) return;
-      final saleOptions = rowOptions(
-          sales,
-          (row) =>
-              "${row['document_number']} · reste ${formatAmount(row['remaining_minor'] as int)}");
+      final saleOptions = rowOptions(sales, (row) {
+        if (row['shared_credit'] != 1) {
+          return "${row['document_number']} · reste ${formatAmount(row['remaining_minor'] as int)}";
+        }
+        return [
+            row['document_number'] as String,
+            if (row['customer_name'] case final String name) name,
+            'Reste ${QsmMoneyFormatter.formatMinor(row['remaining_minor'] as int)}',
+            if (row['due_on'] case final String due) 'Échéance $due',
+        ].join(' · ');
+      });
       final customerOptions =
           rowOptions(customers, (row) => row['name'] as String);
       String? sale, customer;
       var method = 'cash', note = '', reference = '';
       var amount = 0;
+      final key = const Uuid().v4();
       if (await workflowForm(context, 'Encaisser', [
         workflowSelect('Vente à régler', saleOptions, (value) => sale = value,
             emptyLabel: 'Paiement libre'),
+        if (scope == MobileStoreScope.guest &&
+            sales.any((row) => row['shared_credit'] == 1))
+          const Text('Un règlement de crédit partagé apparaît en caisse après confirmation de l’hôte.'),
         workflowSelect('Client pour un paiement libre', customerOptions,
             (value) => customer = value,
             emptyLabel: 'Aucun client'),
@@ -215,16 +292,19 @@ class _SessionScreen extends StatelessWidget {
         workflowText('Référence', (value) => reference = value),
         workflowText('Note', (value) => note = value),
       ], () async {
-        await cash.recordPayment(CashPaymentInput(
-          cashRegisterId: register,
-          sessionId: sessionId,
-          amountMinor: amount,
-          paymentMethod: method,
-          saleId: sale,
-          customerId: sale == null ? customer : null,
-          note: nonEmpty(note),
-          reference: nonEmpty(reference),
-        ));
+        await cash.recordPayment(
+            CashPaymentInput(
+              cashRegisterId: register,
+              sessionId: sessionId,
+              amountMinor: amount,
+              paymentMethod: method,
+              saleId: sale,
+              customerId: sale == null ? customer : null,
+              note: nonEmpty(note),
+              reference: nonEmpty(reference),
+            ),
+            actor: actor,
+            operationKey: key);
       })) reload();
     } catch (error) {
       workflowError(context, error);
@@ -243,7 +323,8 @@ class _SessionScreen extends StatelessWidget {
           sessionId: sessionId,
           type: type,
           amountMinor: amount,
-          note: nonEmpty(note));
+          note: nonEmpty(note),
+          actor: SessionScope.of(context));
     })) reload();
   }
 
@@ -258,7 +339,9 @@ class _SessionScreen extends StatelessWidget {
           workflowMoney('Montant compté', (value) => counted = value),
         ],
         () => cash.closeSession(
-            sessionId: sessionId, countedAmountMinor: counted),
+            sessionId: sessionId,
+            countedAmountMinor: counted,
+            actor: SessionScope.of(context)),
         submitLabel: 'Clôturer')) reload();
   }
 }

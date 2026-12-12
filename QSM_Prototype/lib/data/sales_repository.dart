@@ -2,11 +2,15 @@ import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 import '../models/sale_line_input.dart';
 import '../models/sale_tariff.dart';
+import 'mobile_store_scope.dart';
 import 'money.dart';
 import 'operation_transaction.dart';
 import 'product_units_repository.dart';
 import 'security_repository.dart';
+import 'shared_credit_migration.dart';
+import 'shared_customers.dart';
 import 'stock_ledger.dart';
+import 'store_operation_queue.dart';
 
 class SalesRepository {
   SalesRepository(this.db);
@@ -24,17 +28,21 @@ class SalesRepository {
     String? address,
     String? taxNumber,
     double creditLimit = 0,
+    int? creditLimitMinor,
     String? notes,
+    QsmSession? actor,
   }) async {
     if (code.trim().isEmpty ||
         name.trim().isEmpty ||
         !creditLimit.isFinite ||
         creditLimit < 0 ||
+        (creditLimitMinor != null &&
+            (creditLimitMinor < 0 || creditLimitMinor > 9007199254740991)) ||
         !['INDIVIDUAL', 'COMPANY'].contains(type)) {
       throw ArgumentError('Informations client invalides.');
     }
     final id = _id(), now = _now();
-    await db.insert('customers', {
+    final fields = <String, Object?>{
       'id': id,
       'customer_code': code.trim(),
       'customer_type': type,
@@ -43,12 +51,30 @@ class SalesRepository {
       'email': email,
       'address': address,
       'tax_number': taxNumber,
-      'credit_limit': creditLimit,
+      'credit_limit':
+          creditLimitMinor == null ? creditLimit : creditLimitMinor / 100,
       'notes': notes,
       'created_at': now,
       'updated_at': now,
+    };
+    return inTransaction(db, (txn) async {
+      await actor?.check('customers.manage', executor: txn);
+      if (await hasSharedCredit(txn)) {
+        fields['credit_limit_minor'] =
+            creditLimitMinor ?? amountInMinorUnits(creditLimit);
+      }
+      if (fields.containsKey('credit_limit_minor') &&
+          await MobileStoreScope.of(txn) == MobileStoreScope.guest) {
+        if (actor == null) {
+          throw StateError('Connecte-toi à QSM pour partager ce client.');
+        }
+        await StoreOperationQueue.recordCustomer(
+            txn, SharedCustomers.request(fields), actor.userId);
+      } else {
+        await txn.insert('customers', fields);
+      }
+      return id;
     });
-    return id;
   }
 
   Future<List<Map<String, Object?>>> searchCustomers(String query) {
@@ -180,6 +206,7 @@ class SalesRepository {
   Future<void> reserveStock(String documentId, {QsmSession? actor}) =>
       inTransaction(db, (txn) async {
         await actor?.check('sales.create', executor: txn);
+        await MobileStoreScope.requireStandaloneStock(txn, 'La réservation d’un devis');
         final doc = await _draftSale(txn, documentId);
         final existing = await txn.query('sale_stock_reservations',
             columns: ['id'],
@@ -229,7 +256,8 @@ class SalesRepository {
         }
       });
 
-  Future<void> validateSale(String documentId, {QsmSession? actor}) async {
+  Future<void> validateSale(String documentId,
+      {QsmSession? actor, bool share = true}) async {
     final now = _now();
     await inTransaction(db, (txn) async {
       await actor?.check('sales.create', executor: txn);
@@ -278,6 +306,9 @@ class SalesRepository {
           whereArgs: [documentId]);
       if (reservations.isNotEmpty) {
         await _auditReservation(txn, 'SALE_STOCK_CONSUMED', doc, actor);
+      }
+      if (share) {
+        await StoreOperationQueue.recordSale(txn, documentId, actor?.userId);
       }
     });
   }
@@ -411,6 +442,7 @@ class SalesRepository {
       args.add(status);
     }
     final where = filters.isEmpty ? '' : 'WHERE ${filters.join(' AND ')}';
+    final sharedCredit = await hasSharedCredit(db);
     return db.rawQuery('''
       SELECT d.*, c.name AS customer_name, l.name AS location_name,
         EXISTS (
@@ -418,9 +450,11 @@ class SalesRepository {
           JOIN sale_stock_reservations r ON r.sale_line_id = sl.id
           WHERE sl.document_id = d.id
         ) AS stock_reserved
+        ${sharedCredit ? ', o.state AS credit_state, o.review_reason AS credit_issue' : ''}
       FROM sales_documents d
       LEFT JOIN customers c ON c.id = d.customer_id
       LEFT JOIN stock_locations l ON l.id = d.location_id
+      ${sharedCredit ? 'LEFT JOIN qsm_credit_submissions cs ON cs.id = d.id LEFT JOIN qsm_outgoing_operations o ON o.id = cs.id' : ''}
       $where ORDER BY d.document_date DESC
     ''', args);
   }

@@ -1,14 +1,18 @@
 import 'package:flutter/material.dart';
 
+import '../data/security_repository.dart';
 import '../data/stock_repository.dart';
+import '../data/store_sync_repository.dart';
 import '../models/stock_movement.dart';
 import '../widgets/save_dialog.dart';
+import '../widgets/store_sync_panel.dart';
 
 typedef _StockData = ({
   List<Map<String, Object?>> balances,
   List<Map<String, Object?>> products,
   List<Map<String, Object?>> locations,
   List<StockMovement> history,
+  StoreSyncStatus? sync,
 });
 
 enum _Movement {
@@ -21,7 +25,9 @@ enum _Movement {
 }
 
 class StockScreen extends StatefulWidget {
-  const StockScreen({super.key});
+  const StockScreen({super.key, this.session});
+
+  final QsmSession? session;
 
   @override
   State<StockScreen> createState() => _StockScreenState();
@@ -29,24 +35,50 @@ class StockScreen extends StatefulWidget {
 
 class _StockScreenState extends State<StockScreen> {
   final _repository = StockRepository();
+  late final StoreSyncRepository? _sync = widget.session == null
+      ? null
+      : StoreSyncRepository(widget.session!, forCash: false);
   String? _historyProduct;
   String? _historyLocation;
   late Future<_StockData> _data = _load();
 
+  @override
+  void initState() {
+    super.initState();
+    if (_sync != null) StoreSyncRepository.updates.addListener(_reload);
+  }
+
+  @override
+  void dispose() {
+    StoreSyncRepository.updates.removeListener(_reload);
+    super.dispose();
+  }
+
   Future<_StockData> _load() async {
-    final (balances, products, locations, history) = await (
+    final (balances, products, locations, history, sync) = await (
       _repository.balances(),
       _repository.products(),
       _repository.locations(),
       _repository.history(
           productId: _historyProduct, locationId: _historyLocation),
+      _loadSync(),
     ).wait;
     return (
       balances: balances,
       products: products,
       locations: locations,
-      history: history
+      history: history,
+      sync: sync,
     );
+  }
+
+  Future<StoreSyncStatus?> _loadSync() async => _sync?.status();
+
+  void _reload() {
+    final data = _load();
+    setState(() {
+      _data = data;
+    });
   }
 
   Future<void> _record(_Movement movement, _StockData data) async {
@@ -70,6 +102,7 @@ class _StockScreenState extends State<StockScreen> {
               quantity: quantity,
               reference: reference,
               note: note,
+              actor: widget.session,
             ),
           _Movement.issue => _repository.issue(
               productId: product,
@@ -138,9 +171,7 @@ class _StockScreenState extends State<StockScreen> {
       ),
     );
     if (mounted && saved == true) {
-      setState(() {
-        _data = _load();
-      });
+      _reload();
     }
   }
 
@@ -218,8 +249,20 @@ class _StockScreenState extends State<StockScreen> {
                     child: Text('Chargement impossible. ${snapshot.error}'))
                 : data == null
                     ? const Center(child: CircularProgressIndicator())
-                    : TabBarView(
-                        children: [_balances(data.balances), _history(data)]),
+                    : Column(children: [
+                        if (data.sync case final status?)
+                          Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                              child: StoreSyncPanel(
+                                  status: status,
+                                  repository: _sync!,
+                                  reload: _reload)),
+                        Expanded(
+                            child: TabBarView(children: [
+                          _balances(data.balances),
+                          _history(data)
+                        ])),
+                      ]),
           );
         },
       ),

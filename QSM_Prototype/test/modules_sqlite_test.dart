@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -6,10 +7,16 @@ import 'package:path/path.dart' as path;
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:qsm/data/app_database.dart';
+import 'package:qsm/data/cash_repository.dart';
+import 'package:qsm/data/pos_repository.dart';
 import 'package:qsm/data/product_repository.dart';
 import 'package:qsm/data/purchase_repository.dart';
 import 'package:qsm/data/sales_repository.dart';
+import 'package:qsm/data/security_repository.dart';
 import 'package:qsm/data/stock_repository.dart';
+import 'package:qsm/data/store_device_repository.dart';
+import 'package:qsm/data/store_offline_stock.dart';
+import 'package:qsm/data/store_starting_stock.dart';
 import 'package:qsm/main.dart';
 import 'package:qsm/screens/home_screen.dart';
 import 'package:qsm/models/purchase_line_input.dart';
@@ -18,6 +25,70 @@ import 'package:sqflite/sqflite.dart';
 
 const _store = 'location_store_main';
 const _warehouse = 'location_warehouse_main';
+
+Future<QsmSession> _pairedOwner(Database db,
+    {String serverRole = 'STOCK_KEEPER'}) async {
+  final security = SecurityRepository(db);
+  await security.createOwner(
+    username: 'proprietaire',
+    displayName: 'Propriétaire test',
+    password: 'Mot-de-passe-essai',
+  );
+  final session = (await security.login(
+    'proprietaire',
+    'Mot-de-passe-essai',
+    platform: 'test',
+  ))!;
+  await db.insert('qsm_store_devices', {
+    'device_id': session.deviceId,
+    'name': 'Téléphone de test',
+    'store_id': 'magasin-test',
+    'store_name': 'Magasin principal',
+    'login': 'magasinier',
+    'role': serverRole,
+    'paired_at': '2026-01-01T10:00:00Z',
+    'address': 'https://qsm.test',
+    'verified_at': '2026-01-01T10:00:00Z',
+  });
+  return session;
+}
+
+StoreStartingStock _startingStock(QsmSession session) => StoreStartingStock({
+      'device': {
+        'device_id': session.deviceId,
+        'store_id': 'magasin-test',
+      },
+      'captured_at': '2026-01-01T10:00:00Z',
+      'position': 1,
+      'locations': [
+        {
+          'id': 'emplacement-serveur',
+          'code': 'MAG-01',
+          'name': 'Magasin principal',
+          'location_type': 'STORE',
+        },
+      ],
+      'products': [
+        {
+          'id': 'produit-serveur',
+          'sku': 'QSM-TEST',
+          'name': 'Article de test',
+          'stock_unit': 'pièce',
+          'retail_minor': 6000,
+          'codes': [
+            {'code': 'TEST-PIECE', 'unit': 'pièce', 'stock_factor': '1'},
+            {'code': 'TEST-CARTON', 'unit': 'carton', 'stock_factor': '20'},
+          ],
+        },
+      ],
+      'balances': [
+        {
+          'product_id': 'produit-serveur',
+          'location_id': 'emplacement-serveur',
+          'on_hand_qty': '28',
+        },
+      ],
+    });
 
 class _Documents extends PathProviderPlatform {
   _Documents(this.directory);
@@ -99,7 +170,187 @@ void main() {
     return connection = AppDatabase.instance.db;
   }
 
-  for (final version in [1, 2, 18, 19, 20]) {
+  test('Le même stock de départ est repris une seule fois', () async {
+    final db = await openDatabaseForTest();
+    final session = await _pairedOwner(db);
+    final devices = StoreDeviceRepository(session);
+    final snapshot = _startingStock(session);
+    expect(await devices.importStartingStock(snapshot), isTrue);
+    final product =
+        (await ProductRepository().list(barcode: 'TEST-CARTON')).single;
+    expect(product.sku, 'QSM-TEST');
+    expect(await StockRepository().balance(product.id, _store), 28);
+    expect((await db.query('product_unit_conversions')).single['stock_factor'],
+        20);
+    await StockRepository()
+        .receive(productId: product.id, locationId: _store, quantity: 1);
+    expect(await devices.importStartingStock(snapshot), isFalse);
+    expect(await StockRepository().balance(product.id, _store), 29);
+    expect((await db.query('qsm_starting_stock')).single['feed_position'], 1);
+    final outgoing = (await db.query('qsm_outgoing_operations')).single;
+    expect(outgoing['state'], 'PENDING');
+    expect(jsonDecode(outgoing['payload'] as String)['stock'], [
+      {
+        'product_id': 'produit-serveur',
+        'location_id': 'emplacement-serveur',
+        'quantity': '1.0'
+      },
+    ]);
+    expect(
+        await db.query('stock_movements', where: "movement_type = 'OPENING'"),
+        hasLength(1));
+  });
+
+  test('Une base v22 vérifie ses soldes sans ajouter de mouvement', () async {
+    final previous = await openDatabaseForTest(version: 22);
+    final session = await _pairedOwner(previous);
+    final stock = _startingStock(session);
+    await previous.transaction((txn) async {
+      await stock.apply(txn);
+      await txn.insert('qsm_starting_stock', {
+        'singleton': 1,
+        'store_id': stock.storeId,
+        'captured_at': stock.capturedAt.toIso8601String(),
+      });
+    });
+    await previous.close();
+
+    final db = await openDatabaseForTest();
+    final restored = (await SecurityRepository(db)
+        .login('proprietaire', 'Mot-de-passe-essai', platform: 'test'))!;
+    final devices = StoreDeviceRepository(restored);
+    expect((await devices.state()).position, isNull);
+    expect(await devices.importStartingStock(_startingStock(restored)), isTrue);
+    expect((await devices.state()).position, 1);
+    expect(await db.query('stock_movements'), hasLength(1));
+  });
+
+  test('Le quota, la vente POS et ses règlements sont écrits ensemble',
+      () async {
+    final db = await openDatabaseForTest();
+    final session = await _pairedOwner(db, serverRole: 'OWNER');
+    await StoreDeviceRepository(session)
+        .importStartingStock(_startingStock(session));
+    final product =
+        (await ProductRepository().list(barcode: 'TEST-PIECE')).single;
+    final cash = CashRepository(db);
+    final cashSession = await cash.openSession(
+        cashRegisterId: 'cash_register_main', openingAmountMinor: 0);
+    final otherRegister = await cash.createRegister(name: 'Caisse témoin');
+    final otherSession = await cash.openSession(
+        cashRegisterId: otherRegister, openingAmountMinor: 0);
+    final quota = {
+      'device_id': session.deviceId,
+      'register_id': 'cash_register_main',
+      'product_id': 'produit-serveur',
+      'location_id': 'emplacement-serveur',
+      'granted_qty': '4.000000',
+      'used_qty': '0.000000',
+    };
+    await db.transaction(
+        (txn) => StoreOfflineStock.cache(txn, session.deviceId, [quota]));
+
+    Future<String> draft(String number) => SalesRepository(db).createDocument(
+            number: number,
+            type: 'SALE',
+            locationId: _store,
+            channel: 'RETAIL',
+            paymentMode: 'CASH',
+            lines: [
+              SaleLineInput(productId: product.id, quantity: 2, unitPrice: 60)
+            ]);
+    const tenders = [PosTender('cash', 8000), PosTender('mobile_money', 4000)];
+    final sale = await draft('VTE-PARTAGE');
+    final pos = PosRepository(session);
+    await expectLater(
+        pos.finalize(sale, otherSession, tenders, 'essai-autre-caisse'),
+        throwsStateError);
+    expect(await StockRepository().balance(product.id, _store), 28);
+    expect(await cash.transactions(otherSession), isEmpty);
+    expect(await db.query('qsm_outgoing_operations'), isEmpty);
+    await pos.finalize(sale, cashSession, tenders, 'essai-vente-partagee');
+    await pos.finalize(sale, cashSession, tenders, 'essai-vente-partagee');
+
+    final operation = (await db.query('qsm_outgoing_operations')).single;
+    final payload = jsonDecode(operation['payload'] as String) as Map;
+    expect(operation['id'], sale);
+    expect(payload['kind'], 'SALE');
+    expect(payload['total_minor'], 12000);
+    expect(payload['offline_sale'],
+        {'device_id': session.deviceId, 'register_id': 'cash_register_main'});
+    expect((payload['stock'] as List).single['quantity'], '-2.0');
+    final payments = (payload['payments'] as List).cast<Map>();
+    expect(payments.map((p) => p['amount_minor']), [8000, 4000]);
+    expect(payments.map((p) => p['id']).toSet(),
+        (await cash.transactions(cashSession)).map((p) => p['id']).toSet());
+    expect(await StockRepository().balance(product.id, _store), 26);
+    expect(await cash.expectedCashBalance(cashSession), 8000);
+    await db.transaction(
+        (txn) => StoreOfflineStock.cache(txn, session.deviceId, [quota]));
+    final spent = (await db.query('qsm_offline_stock')).single;
+    expect(spent['used_micros'], 2000000);
+    expect(spent['valid'], 1);
+
+    final rejected = await draft('VTE-ANNULATION');
+    await db.execute('''
+      CREATE TEMP TRIGGER reject_shared_sale BEFORE INSERT ON qsm_outgoing_operations
+      BEGIN SELECT RAISE(ABORT, 'File indisponible'); END
+    ''');
+    await expectLater(
+        pos.finalize(rejected, cashSession, tenders, 'essai-annulation'),
+        throwsA(isA<DatabaseException>()));
+    expect(await StockRepository().balance(product.id, _store), 26);
+    expect(await cash.transactions(cashSession), hasLength(2));
+    expect(
+        (await db.query('qsm_offline_stock')).single['used_micros'], 2000000);
+    expect(
+        (await db.query('sales_documents',
+                where: 'id = ?', whereArgs: [rejected]))
+            .single['status'],
+        'DRAFT');
+  });
+
+  test('La migration v24 conserve une réception encore en attente', () async {
+    final previous = await openDatabaseForTest(version: 23);
+    final session = await _pairedOwner(previous);
+    await StoreDeviceRepository(session)
+        .importStartingStock(_startingStock(session));
+    final product =
+        (await ProductRepository().list(barcode: 'TEST-PIECE')).single;
+    await StockRepository().receive(
+        productId: product.id,
+        locationId: _store,
+        quantity: 20,
+        reference: 'REC-AVANT-REPRISE');
+    final pending = (await previous.query('qsm_outgoing_operations')).single;
+    await previous.close();
+
+    final db = await openDatabaseForTest();
+    expect((await db.query('qsm_outgoing_operations')).single,
+        {...pending, 'evidence': null});
+    expect(await db.query('qsm_offline_stock'), isEmpty);
+    expect(await StockRepository().balance(product.id, _store), 48);
+  });
+
+  test('Un écart de stock annule la reprise et conserve la base locale',
+      () async {
+    final db = await openDatabaseForTest();
+    final session = await _pairedOwner(db);
+    final product = await _addProduct('QSM-TEST', 'Article déjà utilisé');
+    await StockRepository()
+        .receive(productId: product, locationId: _store, quantity: 3);
+    await expectLater(
+      StoreDeviceRepository(session)
+          .importStartingStock(_startingStock(session)),
+      throwsStateError,
+    );
+    expect(await StockRepository().balance(product, _store), 3);
+    expect((await db.query('products')).single['server_id'], isNull);
+    expect(await db.query('qsm_shared_product_codes'), isEmpty);
+    expect(await db.query('qsm_starting_stock'), isEmpty);
+  });
+
+  for (final version in [1, 2, 18, 19, 20, 21, 26]) {
     test('Migration additive depuis la base v$version', () async {
       final db = await openDatabaseForTest(version: version);
       final productId = await _addProduct('QSM-MIG', 'Produit à conserver');
@@ -121,6 +372,10 @@ void main() {
               ],
             )
           : null;
+      final oldCustomer = version == 26
+          ? await SalesRepository(db).createCustomer(
+              code: 'CLI-MIG', name: 'Client existant', creditLimit: 123.45)
+          : null;
       await db.close();
 
       final upgraded = await openDatabaseForTest();
@@ -129,6 +384,7 @@ void main() {
         ...before,
         'wholesale_price': null,
         'professional_price': null,
+        if (version < 22) 'server_id': null,
       });
       expect(await upgraded.query('categories', orderBy: 'id'), categories);
       expect(await upgraded.rawQuery('PRAGMA foreign_key_check'), isEmpty);
@@ -137,6 +393,11 @@ void main() {
       expect(await StockRepository().balance(productId, _store),
           version >= 2 ? 11 : 0);
       expect(await upgraded.query('sale_stock_reservations'), isEmpty);
+      if (oldCustomer != null) {
+        final customers = await upgraded.query('customers',
+            where: 'id = ?', whereArgs: [oldCustomer]);
+        expect(customers.single, containsPair('credit_limit_minor', 12345));
+      }
       if (oldSale != null) {
         final sales = SalesRepository(upgraded);
         expect((await sales.listDocuments()).single,

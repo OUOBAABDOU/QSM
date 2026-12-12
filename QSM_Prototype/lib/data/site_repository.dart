@@ -2,6 +2,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/site_material_input.dart';
+import 'mobile_store_scope.dart';
 import 'stock_ledger.dart';
 
 class SiteRepository {
@@ -71,6 +72,7 @@ class SiteRepository {
   }) async {
     _validateInput(input);
     return db.transaction((txn) async {
+      await MobileStoreScope.requireStandaloneStock(txn, 'L’affectation à un chantier');
       final site = await txn.query('construction_sites',
           columns: ['id'],
           where: "id = ? AND status = 'ACTIVE'",
@@ -94,17 +96,13 @@ class SiteRepository {
       }
 
       final now = _now();
-      final movementId = _uuid.v4();
-      await txn.insert('stock_movements', {
-        'id': movementId,
-        'product_id': input.productId,
-        'movement_type': 'ISSUE',
-        'quantity': input.quantity,
-        'from_location_id': input.stockLocationId,
-        'reference': reference ?? 'CHANTIER:$siteId',
-        'note': 'Affectation de matériel au chantier',
-        'created_at': now,
-      });
+      final movementId = await StockLedger.record(txn,
+          productId: input.productId,
+          movement: 'ISSUE',
+          quantity: input.quantity,
+          fromLocationId: input.stockLocationId,
+          reference: reference ?? 'CHANTIER:$siteId',
+          note: 'Affectation de matériel au chantier');
 
       final txId = _uuid.v4();
       await txn.insert('site_material_transactions', {
@@ -135,6 +133,7 @@ class SiteRepository {
   }) async {
     _validateInput(input);
     return db.transaction((txn) async {
+      await MobileStoreScope.requireStandaloneStock(txn, 'Le retour de chantier');
       final site = await txn.query('construction_sites',
           columns: ['id'],
           where: "id = ? AND status = 'ACTIVE'",
@@ -150,17 +149,13 @@ class SiteRepository {
       }
 
       final now = _now();
-      final movementId = _uuid.v4();
-      await txn.insert('stock_movements', {
-        'id': movementId,
-        'product_id': input.productId,
-        'movement_type': 'RECEIPT',
-        'quantity': input.quantity,
-        'to_location_id': input.stockLocationId,
-        'reference': reference ?? 'RETOUR_CHANTIER:$siteId',
-        'note': 'Retour de matériel depuis le chantier',
-        'created_at': now,
-      });
+      final movementId = await StockLedger.record(txn,
+          productId: input.productId,
+          movement: 'RECEIPT',
+          quantity: input.quantity,
+          toLocationId: input.stockLocationId,
+          reference: reference ?? 'RETOUR_CHANTIER:$siteId',
+          note: 'Retour de matériel depuis le chantier');
 
       final txId = _uuid.v4();
       await txn.insert('site_material_transactions', {

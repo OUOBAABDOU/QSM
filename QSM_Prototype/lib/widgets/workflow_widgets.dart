@@ -10,11 +10,13 @@ class WorkflowPage<T> extends StatefulWidget {
       {super.key,
       this.title,
       this.writePermission,
+      this.refresh,
       required this.load,
       required this.content});
 
   final String? title;
   final String? writePermission;
+  final Listenable? refresh;
   final Future<T> Function() load;
   final Widget Function(BuildContext context, T data, VoidCallback reload)
       content;
@@ -25,6 +27,27 @@ class WorkflowPage<T> extends StatefulWidget {
 
 class _WorkflowPageState<T> extends State<WorkflowPage<T>> {
   late Future<T> _data = widget.load();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.refresh?.addListener(_reload);
+  }
+
+  @override
+  void didUpdateWidget(covariant WorkflowPage<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refresh != widget.refresh) {
+      oldWidget.refresh?.removeListener(_reload);
+      widget.refresh?.addListener(_reload);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.refresh?.removeListener(_reload);
+    super.dispose();
+  }
 
   void _reload() {
     if (mounted) {
@@ -217,27 +240,17 @@ Widget workflowMoney(
   int? initial,
   bool positive = false,
 }) {
-  int? parse(String? value) {
-    final text = (value ?? '').trim();
-    if (!RegExp(r'^\d+([,.]\d{1,2})?$').hasMatch(text)) return null;
-    try {
-      return amountInMinorUnits(parseDecimal(text)!);
-    } catch (_) {
-      return null;
-    }
-  }
-
   return TextFormField(
     initialValue: initial == null ? null : formatAmount(initial),
     keyboardType: const TextInputType.numberWithOptions(decimal: true),
     decoration: InputDecoration(labelText: label),
     validator: (value) {
-      final minor = parse(value);
+      final minor = parseMinorAmount(value);
       return minor == null || (positive && minor == 0)
           ? 'Saisir un montant valide avec au plus deux décimales'
           : null;
     },
-    onSaved: (value) => save(parse(value)!),
+    onSaved: (value) => save(parseMinorAmount(value)!),
   );
 }
 

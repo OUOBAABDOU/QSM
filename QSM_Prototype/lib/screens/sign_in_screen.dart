@@ -104,7 +104,7 @@ class _SignInScreenState extends State<SignInScreen> {
                                   semanticLabel:
                                       'QSM, Quincaillerie Stock Manager',
                                 ),
-                                Text('Version 1.12',
+                                Text('Version 1.13.0',
                                     style: Theme.of(context)
                                         .textTheme
                                         .labelMedium),

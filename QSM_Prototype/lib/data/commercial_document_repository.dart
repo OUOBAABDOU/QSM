@@ -7,6 +7,7 @@ import '../models/sale_tariff.dart';
 import 'money.dart';
 import 'operation_transaction.dart';
 import 'security_repository.dart';
+import 'shared_credit_migration.dart';
 
 typedef _DocumentContents = ({
   Map<String, String> fields,
@@ -173,12 +174,15 @@ class CommercialDocumentRepository {
   }
 
   Future<_DocumentContents> _receipt(DatabaseExecutor db, String id) async {
+    final share = await hasSharedCredit(db);
     final payments = await db.rawQuery('''
-      SELECT t.*, r.name AS register_name, d.document_number AS sale_number,
+      SELECT t.*, r.name AS register_name,
+        ${share ? 'COALESCE(d.document_number, b.reference)' : 'd.document_number'} AS sale_number,
         c.name AS customer
       FROM cash_transactions t
       JOIN cash_registers r ON r.id = t.cash_register_id
       LEFT JOIN sales_documents d ON d.id = t.sale_id
+      ${share ? 'LEFT JOIN qsm_store_credits b ON b.id = t.store_credit_id' : ''}
       LEFT JOIN customers c ON c.id = COALESCE(t.customer_id, d.customer_id)
       WHERE t.id = ? AND t.transaction_type = 'payment'
     ''', [id]);

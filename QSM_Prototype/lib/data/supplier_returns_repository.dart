@@ -1,6 +1,7 @@
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
+import 'mobile_store_scope.dart';
 import 'money.dart';
 import 'operation_transaction.dart';
 import 'security_repository.dart';
@@ -50,6 +51,7 @@ class SupplierReturnsRepository {
           String reason, String key) =>
       _db.transaction((txn) async {
         await session.check('purchases.manage', executor: txn);
+        await MobileStoreScope.requireStandaloneStock(txn, 'Le retour fournisseur');
         return once(txn, 'supplier.return', key,
             [number, lineId, quantity, reason], session.userId, () async {
           if (number.trim().isEmpty ||

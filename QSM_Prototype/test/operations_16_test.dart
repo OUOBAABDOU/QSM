@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -23,6 +24,7 @@ import 'package:qsm/data/stock_traceability.dart';
 import 'package:qsm/data/supplier_returns_repository.dart';
 import 'package:qsm/documents/commercial_document_pdf.dart';
 import 'package:qsm/main.dart';
+import 'package:qsm/models/cash_payment_input.dart';
 import 'package:qsm/models/commercial_document.dart';
 import 'package:qsm/models/purchase_line_input.dart';
 import 'package:qsm/models/sale_line_input.dart';
@@ -686,6 +688,117 @@ void main() {
     expect(await expenses.pay(expense, 'paiement'), paid);
     expect(await cash.transactions(cashId), hasLength(1));
     expect(await cash.expectedCashBalance(cashId), 6250);
+  });
+
+  test('Caisse manuelle : auteur, permission et audit de chaque opération',
+      () async {
+    final security = SecurityRepository(db);
+    final ownerSession = await owner();
+    await security.createEmployee(ownerSession,
+        username: 'caissier',
+        displayName: 'Caissier de test',
+        password: _testPassword,
+        role: 'CASHIER');
+    final cashier =
+        (await security.login('caissier', _testPassword, platform: 'test'))!;
+    await security.createEmployee(ownerSession,
+        username: 'lecteur',
+        displayName: 'Lecteur de test',
+        password: _testPassword,
+        role: 'VIEWER');
+    final viewer =
+        (await security.login('lecteur', _testPassword, platform: 'test'))!;
+
+    final cash = CashRepository(db);
+    final register = (await cash.registers()).single['id'] as String;
+
+    await expectLater(
+        cash.openSession(
+            cashRegisterId: register,
+            openingAmountMinor: 0,
+            actor: viewer),
+        throwsStateError);
+    expect(await cash.sessions(), isEmpty);
+
+    final sessionId = await cash.openSession(
+        cashRegisterId: register,
+        openingAmountMinor: 1000000,
+        actor: ownerSession);
+    await expectLater(
+        cash.recordCashMovement(
+            sessionId: sessionId,
+            cashRegisterId: register,
+            type: 'cash_in',
+            amountMinor: 100,
+            actor: viewer),
+        throwsStateError);
+    expect(await cash.transactions(sessionId), isEmpty);
+
+    Future<String> pay(int amount, String method, String key) =>
+        cash.recordPayment(
+            CashPaymentInput(
+                cashRegisterId: register,
+                sessionId: sessionId,
+                paymentMethod: method,
+                amountMinor: amount),
+            actor: cashier,
+            operationKey: key);
+    final firstPayment = await pay(250000, 'cash', 'pay-1');
+    expect(await pay(250000, 'cash', 'pay-1'), firstPayment);
+    expect(await cash.transactions(sessionId), hasLength(1));
+    await pay(100000, 'card', 'pay-2');
+    await cash.recordCashMovement(
+        sessionId: sessionId,
+        cashRegisterId: register,
+        type: 'cash_in',
+        amountMinor: 40000,
+        actor: cashier);
+    await cash.recordCashMovement(
+        sessionId: sessionId,
+        cashRegisterId: register,
+        type: 'cash_out',
+        amountMinor: 30000,
+        actor: cashier);
+
+    expect(await cash.expectedCashBalance(sessionId), 1260000);
+    await cash.closeSession(
+        sessionId: sessionId,
+        countedAmountMinor: 1250000,
+        actor: cashier);
+    await expectLater(
+        cash.closeSession(
+            sessionId: sessionId, countedAmountMinor: 0, actor: cashier),
+        throwsStateError);
+
+    final opened = (await db.query('cash_sessions')).single;
+    expect(opened['opened_by'], ownerSession.userId);
+    expect(opened['closed_by'], cashier.userId);
+    expect(opened['expected_amount_minor'], 1260000);
+    expect(opened['counted_amount_minor'], 1250000);
+
+    final txns = await db.query('cash_transactions', orderBy: 'rowid');
+    expect(txns, hasLength(4));
+    expect(txns.map((row) => row['created_by']), everyElement(cashier.userId));
+
+    final audit = await db.query('qsm_audit_log', orderBy: 'rowid');
+    final events = {for (final row in audit) row['action']: row};
+    for (final action in [
+      'CASH_SESSION_OPENED',
+      'CASH_PAYMENT_RECORDED',
+      'CASH_MOVEMENT_RECORDED',
+      'CASH_SESSION_CLOSED',
+    ]) {
+      expect(events.containsKey(action), isTrue, reason: action);
+    }
+    expect(audit.where((row) => row['action'] == 'CASH_SESSION_CLOSED').length,
+        1);
+    expect(events['CASH_SESSION_OPENED']!['actor_user_id'],
+        ownerSession.userId);
+    expect(events['CASH_SESSION_CLOSED']!['actor_user_id'], cashier.userId);
+    final closedDetails =
+        jsonDecode(events['CASH_SESSION_CLOSED']!['details_json'] as String);
+    expect(closedDetails['variance_minor'], -10000);
+    expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
   });
 
   test('Retour fournisseur contrôle le reçu et crée un avoir unique', () async {

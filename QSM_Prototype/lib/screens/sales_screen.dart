@@ -10,6 +10,7 @@ import '../models/commercial_document.dart';
 import '../models/product.dart';
 import '../models/product_unit.dart';
 import '../data/stock_repository.dart';
+import '../data/store_sync_repository.dart';
 import '../models/sale_line_input.dart';
 import '../models/sale_tariff.dart';
 import '../widgets/barcode_scan_button.dart';
@@ -29,6 +30,7 @@ typedef _SalesView = ({
   Map<String, String> customers,
   Map<String, Product> products,
   Map<String, List<ProductUnit>> conversions,
+  Map<String, SharedProductCode> sharedCodes,
   Map<String, String> locations,
 });
 
@@ -39,16 +41,26 @@ class SalesScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final sales = SalesRepository(AppDatabase.instance.db);
     final stock = StockRepository();
+    final catalog = ProductRepository(executor: sales.db);
     return WorkflowPage<_SalesView>(
       title: 'Ventes, devis et point de vente',
       writePermission: 'sales.create',
+      refresh: StoreSyncRepository.updates,
       load: () async {
-        final (documents, customers, products, locations, conversions) = await (
+        final (
+          documents,
+          customers,
+          products,
+          locations,
+          conversions,
+          sharedCodes
+        ) = await (
           sales.listDocuments(),
           sales.searchCustomers(''),
-          ProductRepository(executor: sales.db).list(),
+          catalog.list(),
           stock.locations(),
           ProductUnitsRepository(AppDatabase.instance.db).byProduct(),
+          catalog.sharedCodes(),
         ).wait;
         return (
           documents: documents,
@@ -56,6 +68,7 @@ class SalesScreen extends StatelessWidget {
               customers, (row) => "${row['customer_code']} · ${row['name']}"),
           products: {for (final product in products) product.id: product},
           conversions: conversions,
+          sharedCodes: sharedCodes,
           locations: rowOptions(locations, (row) => row['name'] as String),
         );
       },
@@ -89,7 +102,7 @@ class SalesScreen extends StatelessWidget {
               title: Text(doc['document_number'] as String),
               subtitle: Text([
                 doc['document_type'] == 'SALE' ? 'Vente' : 'Devis',
-                _status(doc['status']),
+                _documentStatus(doc),
                 if (doc['stock_reserved'] == 1) 'Stock réservé',
                 SaleTariff.fromCode(doc['pricing_tier'])?.label,
                 doc['customer_name'] ?? 'Client de passage',
@@ -118,10 +131,18 @@ class SalesScreen extends StatelessWidget {
         _ => status.toString(),
       };
 
+  String _documentStatus(DatabaseRow doc) => switch (doc['credit_state']) {
+        'PENDING' => 'Crédit en attente',
+        'SYNCED' => 'Crédit confirmé par l’hôte',
+        'REVIEW' => 'Crédit à vérifier',
+        _ => _status(doc['status']),
+      };
+
   Future<void> _newCustomer(
       BuildContext context, SalesRepository sales, VoidCallback reload) async {
     var code = '', name = '', phone = '', email = '', type = 'INDIVIDUAL';
-    var credit = 0.0;
+    var credit = 0;
+    final actor = SessionScope.of(context);
     final saved = await workflowForm(context, 'Nouveau client', [
       workflowText('Code client', (value) => code = value, required: true),
       workflowText('Nom du client', (value) => name = value, required: true),
@@ -129,8 +150,8 @@ class SalesScreen extends StatelessWidget {
           initial: type),
       workflowText('Téléphone', (value) => phone = value),
       workflowText('Adresse e-mail', (value) => email = value),
-      workflowNumber('Plafond de crédit indicatif', (value) => credit = value,
-          initial: '0'),
+      workflowMoney('Plafond de crédit en FCFA', (value) => credit = value,
+          initial: 0),
     ], () async {
       await sales.createCustomer(
           code: code,
@@ -138,7 +159,8 @@ class SalesScreen extends StatelessWidget {
           type: type,
           phone: nonEmpty(phone),
           email: nonEmpty(email),
-          creditLimit: credit);
+          creditLimitMinor: credit,
+          actor: actor);
     }, permission: 'customers.manage');
     if (saved) reload();
   }
@@ -188,12 +210,33 @@ class SalesScreen extends StatelessWidget {
             ),
             if (BarcodeScanButton.isSupported)
               BarcodeScanButton(onScanned: (code) {
+                final shared = data.sharedCodes[code];
                 final matches = data.products.values
-                    .where((product) => product.barcode == code)
+                    .where((product) =>
+                        product.barcode == code ||
+                        product.id == shared?.productId)
                     .toList();
                 refresh(() {
                   if (matches.length == 1) {
-                    line.selectProduct(matches.single.id);
+                    final scanned = matches.single;
+                    line.selectProduct(scanned.id);
+                    if (shared != null) {
+                      final unit = shared.unit.toLowerCase();
+                      final conversion = data.conversions[scanned.id]
+                          ?.where((candidate) =>
+                              candidate.name.toLowerCase() == unit &&
+                              candidate.stockFactor == shared.stockFactor)
+                          .firstOrNull;
+                      if (conversion == null &&
+                          (unit != scanned.unit.toLowerCase() ||
+                              shared.stockFactor != 1)) {
+                        line.selectProduct(null);
+                        line.scanError =
+                            'La conversion de ce code a changé. Choisis le produit et son unité.';
+                      } else {
+                        line.unit = conversion;
+                      }
+                    }
                   } else {
                     line.scanError = matches.isEmpty
                         ? 'Aucun produit actif ne correspond à ce code.'
@@ -215,7 +258,7 @@ class SalesScreen extends StatelessWidget {
             ),
           if (product != null && conversions.isNotEmpty)
             ProductUnitPicker(
-              key: ValueKey(product.id),
+              key: ValueKey((product.id, unit?.id)),
               label: 'Unité de vente',
               stockUnit: product.unit,
               units: conversions,
@@ -329,6 +372,7 @@ class SalesScreen extends StatelessWidget {
       final isSale = doc['document_type'] == 'SALE';
       final hasReservation = doc['stock_reserved'] == 1;
       final canAct = doc['status'] == 'DRAFT' &&
+          doc['credit_state'] == null &&
           (session?.can('sales.create') ?? true) &&
           (isSale || data.locations.isNotEmpty);
       final canReturn = isSale &&
@@ -351,7 +395,7 @@ class SalesScreen extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text([
-                      _status(doc['status']),
+                      _documentStatus(doc),
                       if (hasReservation) 'Stock réservé',
                       doc['customer_name'],
                       doc['location_name'],
@@ -360,6 +404,10 @@ class SalesScreen extends StatelessWidget {
                           : 'Tarif · ${tariff.label}',
                       _paymentModes[doc['payment_mode']]
                     ].whereType<String>().join(' · ')),
+                    if (doc['credit_due_on'] case final String due)
+                      Text('Échéance $due'),
+                    if (doc['credit_issue'] case final String issue)
+                      Text(issue),
                     for (final (line, unit) in lines
                         .map((line) => (line, OrderLineUnit.fromRow(line))))
                       ListTile(

@@ -1,0 +1,4 @@
+<full-backup-content>
+    <exclude domain="file" path="qsm_sync" />
+    <exclude domain="root" path="app_flutter/qsm" />
+</full-backup-content>

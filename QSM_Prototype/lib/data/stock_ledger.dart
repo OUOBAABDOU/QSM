@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
+import 'mobile_store_scope.dart';
 import 'operation_transaction.dart';
 
 class StockPortion {
@@ -144,6 +145,7 @@ class StockLedger {
     String? reference,
     String? note,
     String? lineId,
+    bool fromStoreSnapshot = false,
   }) async {
     if (!portion.quantity.isFinite || portion.quantity <= 0)
       throw ArgumentError('Quantité invalide.');
@@ -174,8 +176,22 @@ class StockLedger {
         throw StateError('Numéro de série invalide ou déjà en stock.');
     }
     return _movement(txn, productId, portion, movement, null, locationId,
-        reference, note, lineId);
+        reference, note, lineId,
+        fromStoreSnapshot: fromStoreSnapshot);
   }
+
+  static Future<String> record(
+    Transaction txn, {
+    required String productId,
+    required String movement,
+    required double quantity,
+    String? fromLocationId,
+    String? toLocationId,
+    String? reference,
+    String? note,
+  }) =>
+      _movement(txn, productId, StockPortion(quantity), movement,
+          fromLocationId, toLocationId, reference, note, null);
 
   static Future<String> _movement(
       Transaction txn,
@@ -186,9 +202,15 @@ class StockLedger {
       String? to,
       String? reference,
       String? note,
-      String? line) async {
+      String? line,
+      {bool fromStoreSnapshot = false}) async {
+    if (portion.lotId != null ||
+        portion.serialId != null ||
+        !{'RECEIPT', 'ISSUE'}.contains(type) && !fromStoreSnapshot) {
+      await MobileStoreScope.requireStandaloneStock(txn, 'Ce mouvement');
+    }
     final id = const Uuid().v4();
-    await txn.insert('stock_movements', {
+    final row = <String, Object?>{
       'id': id,
       'product_id': product,
       'quantity': portion.quantity,
@@ -198,10 +220,19 @@ class StockLedger {
       'reference': reference,
       'note': note,
       'created_at': utcNow(),
-      'lot_id': portion.lotId,
-      'serial_id': portion.serialId,
-      'source_line_id': line,
-    });
+    };
+    if (await _hasColumn(txn, 'stock_movements', 'lot_id')) {
+      row['lot_id'] = portion.lotId;
+      row['serial_id'] = portion.serialId;
+      row['source_line_id'] = line;
+    }
+    await txn.insert('stock_movements', row);
     return id;
+  }
+
+  static Future<bool> _hasColumn(
+      DatabaseExecutor db, String table, String column) async {
+    final rows = await db.rawQuery('PRAGMA table_info($table)');
+    return rows.any((row) => row['name'] == column);
   }
 }

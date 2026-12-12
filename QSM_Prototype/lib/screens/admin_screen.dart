@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../data/security_repository.dart';
 import '../data/commercial_document_repository.dart';
 import '../data/local_backup_repository.dart';
+import '../data/store_offline_migration.dart';
 import '../imports/import_model.dart';
 import '../imports/import_repository.dart';
 import '../models/commercial_document.dart';
@@ -11,6 +14,9 @@ import '../widgets/save_dialog.dart';
 import '../widgets/workflow_widgets.dart';
 import 'import_screen.dart';
 import 'local_backup_screen.dart';
+import 'mobile_host_screen.dart';
+import 'store_control_screen.dart';
+import 'store_devices_screen.dart';
 
 class AdminScreen extends StatelessWidget {
   const AdminScreen({super.key, required this.session, this.onRestoreBackup});
@@ -50,6 +56,26 @@ class AdminScreen extends StatelessWidget {
             if (session.can('settings.manage'))
               workflowAction('Identité commerciale', Icons.storefront_outlined,
                   () => _businessIdentity(context)),
+            if (session.can('settings.manage'))
+              workflowAction(
+                'Appareils du magasin',
+                Icons.devices_outlined,
+                () => Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => StoreDevicesScreen(session: session),
+                )),
+              ),
+            if (Platform.isAndroid && session.can('settings.manage'))
+              workflowAction('Téléphone hôte', Icons.wifi_tethering,
+                  () => Navigator.of(context).push(MaterialPageRoute<void>(
+                        builder: (_) => MobileHostScreen(session: session),
+                      ))),
+            if (session.can(manageStoreSyncPermission))
+              workflowAction(
+                  'Synchronisation du magasin',
+                  Icons.sync_problem_outlined,
+                  () => Navigator.of(context).push(MaterialPageRoute<void>(
+                        builder: (_) => StoreControlScreen(session: session),
+                      ))),
             if (ImportKind.values.any(ImportRepository(session).canImport))
               workflowAction('Importer des données', Icons.upload_file_outlined,
                   () async {

@@ -14,6 +14,19 @@ int amountInMinorUnits(num amount) {
   return scaled.round();
 }
 
+int? parseMinorAmount(String? value) {
+  const maximum = 9007199254740991;
+  final match = RegExp(
+    r'^(\d+)(?:[,.](\d{1,2}))?$',
+  ).firstMatch((value ?? '').trim());
+  if (match == null) return null;
+  final whole = int.tryParse(match[1]!);
+  if (whole == null || whole > maximum ~/ 100) return null;
+  final cents = int.parse((match[2] ?? '').padRight(2, '0'));
+  final minor = whole * 100 + cents;
+  return minor <= maximum ? minor : null;
+}
+
 String formatAmount(int minor) {
   final absolute = minor.abs();
   final sign = minor < 0 ? '-' : '';

@@ -2,17 +2,28 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:sqflite/sqflite.dart';
+import 'core/network/qsm_api_client.dart';
 import 'core/theme/qsm_theme.dart';
 import 'data/app_database.dart';
 import 'data/local_backup_repository.dart';
+import 'data/mobile_store_host.dart';
 import 'data/security_repository.dart';
+import 'data/store_sync_repository.dart';
 import 'screens/home_screen.dart';
+import 'screens/online_sale_screen.dart';
 import 'screens/sign_in_screen.dart';
 import 'widgets/session_scope.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  const apiUrl = String.fromEnvironment('QSM_API_URL');
+  if (apiUrl.isNotEmpty) {
+    runApp(const QsmApp(initialScreen: OnlineSaleScreen(apiUrl: apiUrl)));
+    return;
+  }
   await AppDatabase.instance.initialize();
   runApp(const QsmApp());
 }
@@ -30,8 +41,18 @@ class _QsmAppState extends State<QsmApp> {
   late var _security = SecurityRepository(AppDatabase.instance.db);
   QsmSession? _session;
   Timer? _expiry;
+  Timer? _syncTimer;
+  late final AppLifecycleListener _lifecycle;
   bool _restoring = false;
   String? _restoreNotice;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onResume: () {
+      if (_session case final session?) unawaited(_resumeStoreSync(session));
+    });
+  }
 
   void _signedIn(QsmSession session) {
     _expiry?.cancel();
@@ -40,10 +61,40 @@ class _QsmAppState extends State<QsmApp> {
       _session = session;
       _restoreNotice = null;
     });
+    _syncTimer?.cancel();
+    _syncTimer = Timer.periodic(const Duration(seconds: 15),
+        (_) => unawaited(_resumeStoreSync(session)));
+    unawaited(_resumeStoreSync(session));
+  }
+
+  Future<void> _resumeStoreSync(QsmSession session) async {
+    if (!mounted ||
+        _session != session ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    final forCash = !session.can('stock.read');
+    if (forCash && !session.can('cash.manage')) return;
+    try {
+      await StoreSyncRepository(session, forCash: forCash)
+          .synchronize(automatic: true);
+    } on QsmApiException {
+      // A later attempt uses the same durable queue and authenticated device.
+    } on StateError {
+      // The local account may have expired or signed out during an attempt.
+    } on DatabaseException {
+      if (!mounted || _session != session || _restoring) return;
+      rethrow;
+    } on PlatformException {
+      // A credential can be reactivated manually if storage is unavailable.
+    } on FileSystemException {
+      // Keep the queue in SQLite if the credential file cannot be accessed.
+    }
   }
 
   Future<void> _signOut() async {
     _expiry?.cancel();
+    _syncTimer?.cancel();
     final session = _session;
     setState(() => _session = null);
     if (session != null) await _security.logout(session);
@@ -61,11 +112,13 @@ class _QsmAppState extends State<QsmApp> {
       }
       started = true;
       _expiry?.cancel();
+      _syncTimer?.cancel();
       setState(() {
         _session = null;
         _restoring = true;
         _restoreNotice = null;
       });
+      await MobileStoreHost.instance.stop();
       await database.restore(backup);
       _restoreNotice =
           'Sauvegarde restaurée. Connectez-vous avec un compte de la base restaurée.';
@@ -97,6 +150,8 @@ class _QsmAppState extends State<QsmApp> {
   @override
   void dispose() {
     _expiry?.cancel();
+    _syncTimer?.cancel();
+    _lifecycle.dispose();
     super.dispose();
   }
 

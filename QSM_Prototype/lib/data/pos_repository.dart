@@ -6,11 +6,16 @@ import 'package:uuid/uuid.dart';
 import '../models/cash_payment_input.dart';
 import 'cash_repository.dart';
 import 'contacts_repository.dart';
+import 'mobile_store_scope.dart';
 import 'money.dart';
 import 'operation_transaction.dart';
 import 'sales_repository.dart';
 import 'security_repository.dart';
+import 'shared_credit_ledger.dart';
+import 'shared_credit_migration.dart';
+import 'shared_credit_submissions.dart';
 import 'stock_ledger.dart';
+import 'store_operation_queue.dart';
 
 class PosTender {
   const PosTender(this.method, this.amount,
@@ -49,8 +54,10 @@ class PosRepository {
   }
 
   Future<int> finalize(String sale, String cashSession, List<PosTender> tenders,
-      String key) async {
+      String key, {String? dueOn}) async {
+    final due = creditDueOn(dueOn);
     var change = 0, paid = 0;
+    var awaitingHost = false;
     for (final tender in tenders) {
       if (!paymentMethods.containsKey(tender.method) || tender.amount <= 0) {
         throw ArgumentError('Montant ou moyen de règlement invalide.');
@@ -77,7 +84,8 @@ class PosRepository {
             cashSession,
             tenders
                 .map((t) => [t.method, t.amount, t.cashReceived, t.reference])
-                .toList()
+                .toList(),
+            if (due != null) due,
           ],
           session.userId, () async {
         final rows = await txn.query('sales_documents',
@@ -108,16 +116,42 @@ class PosRepository {
                 'Règlement complet requis, ou vente à crédit avec client identifié.');
           }
           await session.check('sales.credit', executor: txn);
+          final scope = await MobileStoreScope.of(txn);
+          if (scope != MobileStoreScope.standalone &&
+              await hasSharedCredit(txn)) {
+            final uuid = const Uuid();
+            await SharedCreditSubmissions.sale(
+              txn,
+              session,
+              document: doc,
+              cashSession: cashSession,
+              register: register['cash_register_id'] as String,
+              scope: scope,
+              dueOn: due,
+              tenders: [
+                for (final tender in tenders)
+                  {
+                    'id': uuid.v4(),
+                    'method': tender.method,
+                    'amount_minor': tender.amount,
+                    'reference': tender.reference,
+                  },
+              ],
+            );
+            awaitingHost = scope == MobileStoreScope.guest;
+            return sale;
+          }
           final customers = await txn.query('customers',
               where: 'id = ? AND active = 1', whereArgs: [customer]);
           if (customers.isEmpty)
             throw StateError('Client introuvable ou inactif.');
           final customerRow = customers.single;
-          final ceiling =
+          final ceiling = customerRow['credit_limit_minor'] as int? ??
               amountInMinorUnits(customerRow['credit_limit'] as num);
           if (ceiling > 0) {
+            final statement = await ContactsRepository.statementSource(txn);
             final balances = await txn.rawQuery('''
-                SELECT COALESCE(SUM(amount),0) AS balance FROM (${ContactsRepository.statementQuery})
+                SELECT COALESCE(SUM(amount),0) AS balance FROM ($statement)
                 WHERE party_id = ? AND role = 'CUSTOMER'
               ''', [customerRow['party_id']]);
             if ((balances.single['balance'] as int) + remaining > ceiling) {
@@ -126,12 +160,15 @@ class PosRepository {
             }
           }
         }
-        await SalesRepository(txn).validateSale(sale, actor: session);
+        await SalesRepository(txn)
+            .validateSale(sale, actor: session, share: false);
         await txn.update(
             'sales_documents',
             {
               'cash_session_id': cashSession,
               'created_by': doc['created_by'] ?? session.userId,
+              if (due != null && remaining > 0 && await hasSharedCredit(txn))
+                'credit_due_on': due,
             },
             where: 'id = ?',
             whereArgs: [sale]);
@@ -146,8 +183,11 @@ class PosRepository {
                 amountMinor: tender.amount,
                 reference: tender.reference,
               ),
-              createdBy: session.userId);
+              createdBy: session.userId,
+              partOfPosSale: true);
         }
+        await StoreOperationQueue.recordSale(txn, sale, session.userId,
+            registerId: register['cash_register_id'] as String);
         await session.audit(txn, 'POS_SALE_POSTED', 'sale', sale, details: {
           'cash_session': cashSession,
           'paid': paid,
@@ -157,7 +197,7 @@ class PosRepository {
         return sale;
       });
     });
-    return change;
+    return awaitingHost ? 0 : change;
   }
 
   Future<List<Map<String, Object?>>> returns(String sale) async {
@@ -208,6 +248,7 @@ class PosRepository {
   }) =>
       _db.transaction((txn) async {
         await session.check('sales.return', executor: txn);
+        await MobileStoreScope.requireStandaloneStock(txn, 'Le retour client');
         return once(
             txn,
             'pos.return',

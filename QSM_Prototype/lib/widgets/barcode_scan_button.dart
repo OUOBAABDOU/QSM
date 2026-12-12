@@ -10,6 +10,13 @@ class BarcodeScanButton extends StatelessWidget {
   static bool get isSupported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
+  static Future<String?> scan(BuildContext context) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    return Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const _BarcodeScanner()),
+    );
+  }
+
   final ValueChanged<String>? onScanned;
 
   @override
@@ -19,10 +26,7 @@ class BarcodeScanButton extends StatelessWidget {
         onPressed: onScanned == null
             ? null
             : () async {
-                FocusManager.instance.primaryFocus?.unfocus();
-                final code = await Navigator.of(context).push<String>(
-                  MaterialPageRoute(builder: (_) => const _BarcodeScanner()),
-                );
+                final code = await scan(context);
                 if (context.mounted && code != null) onScanned!(code);
               },
       );

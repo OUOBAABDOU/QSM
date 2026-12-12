@@ -2,11 +2,16 @@ import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/purchase_line_input.dart';
+import 'mobile_store_access.dart';
+import 'mobile_store_protocol.dart';
+import 'mobile_store_scope.dart';
 import 'operation_transaction.dart';
 import 'product_units_repository.dart';
 import 'purchase_audit.dart';
+import 'purchase_receipt.dart';
 import 'security_repository.dart';
-import 'stock_ledger.dart';
+import 'shared_purchase_operations.dart';
+import 'store_operation_queue.dart';
 
 class PurchaseRepository {
   final Database db;
@@ -155,7 +160,7 @@ class PurchaseRepository {
     ], (txn) async {
       final supplier = await txn.query(
         'suppliers',
-        columns: ['id'],
+        columns: ['id', 'code', 'name'],
         where: 'id = ? AND active = 1',
         whereArgs: [supplierId],
         limit: 1,
@@ -163,7 +168,7 @@ class PurchaseRepository {
       if (supplier.isEmpty)
         throw StateError('Fournisseur introuvable ou inactif.');
 
-      await txn.insert('purchase_orders', {
+      final order = <String, Object?>{
         'id': orderId,
         'order_number': orderNumber.trim(),
         'supplier_id': supplierId,
@@ -174,8 +179,9 @@ class PurchaseRepository {
         'notes': notes,
         'created_at': now,
         'updated_at': now,
-      });
+      };
       final units = ProductUnitsRepository(txn);
+      final orderLines = <MobileRow>[];
       for (final line in lines) {
         final stock = await units.forLine(
           productId: line.productId,
@@ -183,7 +189,7 @@ class PurchaseRepository {
           unitPrice: line.unitCost,
           conversionId: line.conversionId,
         );
-        await txn.insert('purchase_order_lines', {
+        orderLines.add({
           'id': _id(),
           'purchase_order_id': orderId,
           'product_id': line.productId,
@@ -194,6 +200,17 @@ class PurchaseRepository {
           'note': line.note,
           ...stock.snapshot,
         });
+      }
+      final scope = await MobileStoreScope.of(txn);
+      if (scope != MobileStoreScope.standalone) {
+        final operation = await SharedPurchaseOperations.orderRequest(
+            txn, order, supplier.single, orderLines);
+        await _share(txn, scope, actor, operation);
+        return orderId;
+      }
+      await txn.insert('purchase_orders', order);
+      for (final line in orderLines) {
+        await txn.insert('purchase_order_lines', line);
       }
       await recordPurchaseEvent(txn, 'PURCHASE_ORDER', orderId, 'CREATED',
           details: orderNumber.trim(), actorId: actor?.userId);
@@ -224,6 +241,32 @@ class PurchaseRepository {
       ORDER BY p.name
     ''', [orderId]);
   }
+
+  Future<({List<MobileRow> submissions, String? issue})> sharedStatus() =>
+      db.transaction((txn) async {
+        final source = (await txn.query('qsm_starting_stock',
+                where: 'singleton = 1'))
+            .singleOrNull;
+        final error = source?['feed_error'] as String?;
+        final submissions = await txn.rawQuery('''
+          SELECT o.reference, o.kind, o.state, o.review_reason
+          FROM qsm_outgoing_operations o
+          WHERE o.store_id = ? AND o.kind IN (?, ?)
+            AND (o.state != 'SYNCED' OR o.server_position > ?)
+            AND NOT EXISTS (
+              SELECT 1 FROM qsm_store_conflicts c WHERE c.store_id = o.store_id
+                AND c.operation_id = o.id AND c.direction = 'OUTGOING'
+                AND c.decision = 'RESOLVED'
+            )
+          ORDER BY o.rowid DESC
+        ''', [
+          source?['store_id'],
+          purchaseOrderOperation,
+          purchaseReceiptOperation,
+          source?['purchases_position'] ?? -1,
+        ]);
+        return (submissions: submissions, issue: error);
+      });
 
   /// Réceptionne un lot de lignes. Chaque élément de [quantities] associe
   /// l'identifiant de ligne d'achat à la quantité reçue lors de cette réception.
@@ -264,113 +307,66 @@ class PurchaseRepository {
       lotIds,
       if (quantitiesInOrderUnits) true,
     ], (txn) async {
-      final orderRows = await txn.query(
-        'purchase_orders',
-        where: 'id = ?',
-        whereArgs: [purchaseOrderId],
-        limit: 1,
-      );
-      if (orderRows.isEmpty) throw StateError('Commande introuvable.');
-      final status = orderRows.first['status'] as String;
-      if (status == 'CANCELLED' || status == 'DRAFT' || status == 'RECEIVED') {
-        throw StateError('Cette commande ne peut pas être réceptionnée.');
-      }
-
-      final location = await txn.query(
-        'stock_locations',
-        columns: ['id'],
-        where: 'id = ? AND active = 1',
-        whereArgs: [locationId],
-        limit: 1,
-      );
-      if (location.isEmpty)
-        throw StateError('Emplacement de stock introuvable ou inactif.');
-
-      await txn.insert('purchase_receipts', {
-        'id': receiptId,
-        'receipt_number': receiptNumber.trim(),
-        'purchase_order_id': purchaseOrderId,
-        'location_id': locationId,
-        'received_at': now,
-        'received_by': receivedBy,
-        'note': note,
-        'created_at': now,
-      });
-
-      for (final entry in quantities.entries) {
-        final rows = await txn.query(
-          'purchase_order_lines',
-          where: 'id = ? AND purchase_order_id = ?',
-          whereArgs: [entry.key, purchaseOrderId],
-          limit: 1,
-        );
-        if (rows.isEmpty)
-          throw StateError('Ligne de commande invalide: ${entry.key}');
-        final line = rows.first;
-        final ordered = (line['quantity_ordered'] as num).toDouble();
-        final alreadyReceived = (line['quantity_received'] as num).toDouble();
-        final remaining = ordered - alreadyReceived;
-        final requested = quantitiesInOrderUnits
-            ? entry.value * ((line['stock_factor'] as num?) ?? 1)
-            : entry.value;
-        if (!requested.isFinite || requested <= 0) {
-          throw ArgumentError('La quantité reçue convertie est invalide.');
-        }
-        // Absorb rounding of decimal inputs without recording surplus stock.
-        final completesLine =
-            (requested - remaining).abs() <= remaining * 1e-12;
-        if (remaining <= 0 || (requested > remaining && !completesLine)) {
+      final scope = await MobileStoreScope.of(txn);
+      final shared = scope != MobileStoreScope.standalone;
+      final receipt = await PurchaseReceipt.prepare(txn,
+          orderId: purchaseOrderId,
+          locationId: locationId,
+          quantities: quantities,
+          quantitiesInOrderUnits: quantitiesInOrderUnits,
+          shared: shared);
+      if (shared) {
+        if (scope == MobileStoreScope.guest &&
+            receipt.order['shared_store_id'] == null) {
           throw StateError(
-              'La quantité reçue dépasse le reliquat de la commande.');
+              'Retrouve la commande sur le téléphone hôte avant de la réceptionner.');
         }
-        final quantity = completesLine ? remaining : requested;
-        final movementId = await StockLedger.deposit(txn,
-            productId: line['product_id'] as String,
-            locationId: locationId,
-            portion: StockPortion(quantity, lotId: lotIds[entry.key]),
-            movement: 'RECEIPT',
-            reference: receiptNumber.trim(),
-            note: 'Réception commande ${orderRows.first['order_number']}');
-        await txn.insert('purchase_receipt_lines', {
-          'id': _id(),
-          'receipt_id': receiptId,
-          'purchase_order_line_id': entry.key,
-          'product_id': line['product_id'],
-          'quantity': quantity,
-          'stock_movement_id': movementId,
-          'note': lineNotes?[entry.key],
-        });
-        await txn.update(
-          'purchase_order_lines',
-          {
-            'quantity_received':
-                completesLine ? ordered : alreadyReceived + quantity
-          },
-          where: 'id = ?',
-          whereArgs: [entry.key],
+        if (lotIds.isNotEmpty) {
+          throw StateError(
+              'Les réceptions partagées utilisent le stock par article et emplacement.');
+        }
+        final operation = await SharedPurchaseOperations.receiptRequest(
+          txn,
+          receipt,
+          id: receiptId,
+          reference: receiptNumber.trim(),
+          date: now,
+          note: note,
+          receivedBy: receivedBy,
+          lineNotes: lineNotes,
         );
+        await _share(txn, scope, actor, operation);
+        return receiptId;
       }
-
-      final remainingLines = await txn.query(
-        'purchase_order_lines',
-        columns: ['id'],
-        where: 'purchase_order_id = ? AND quantity_received < quantity_ordered',
-        whereArgs: [purchaseOrderId],
-        limit: 1,
-      );
-      final newStatus =
-          remainingLines.isEmpty ? 'RECEIVED' : 'PARTIALLY_RECEIVED';
-      await txn.update(
-        'purchase_orders',
-        {'status': newStatus, 'updated_at': now},
-        where: 'id = ?',
-        whereArgs: [purchaseOrderId],
-      );
-      await recordPurchaseEvent(txn, 'GOODS_RECEIPT', receiptId, 'POSTED',
-          details: receiptNumber.trim(), actorId: actor?.userId ?? receivedBy);
+      await receipt.post(txn,
+          id: receiptId,
+          reference: receiptNumber.trim(),
+          date: now,
+          note: note,
+          receivedBy: receivedBy,
+          actorId: actor?.userId,
+          lineNotes: lineNotes,
+          lotIds: lotIds);
       await actor?.audit(txn, 'GOODS_RECEIVED', 'purchase_receipt', receiptId);
+      await StoreOperationQueue.recordReceipt(txn,
+          id: receiptId,
+          reference: receiptNumber,
+          fromPurchase: true,
+          actorId: actor?.userId ?? receivedBy);
       return receiptId;
     });
+  }
+
+  Future<void> _share(Transaction txn, MobileStoreScope scope, QsmSession? actor,
+      MobileRow operation) async {
+    if (actor == null) {
+      throw StateError('Connecte-toi à QSM pour partager cet achat.');
+    }
+    if (scope == MobileStoreScope.host) {
+      await MobileStoreAccess.postPurchase(txn, actor, operation);
+    } else {
+      await StoreOperationQueue.recordPurchase(txn, operation, actor.userId);
+    }
   }
 
   Future<String> _write(String scope, String? key, QsmSession? actor,
@@ -392,4 +388,12 @@ class PurchaseRepository {
       ORDER BY pr.received_at DESC
     ''', [purchaseOrderId, purchaseOrderId]);
   }
+
+  Future<List<MobileRow>> receiptDetails(String orderId) => db.rawQuery('''
+    SELECT rl.receipt_id, rl.quantity, p.sku, p.unit
+    FROM purchase_receipt_lines rl
+    JOIN purchase_receipts r ON r.id = rl.receipt_id
+    JOIN products p ON p.id = rl.product_id
+    WHERE r.purchase_order_id = ? ORDER BY p.sku
+  ''', [orderId]);
 }

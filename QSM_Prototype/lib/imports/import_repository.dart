@@ -3,6 +3,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
 import '../data/contacts_repository.dart';
+import '../data/mobile_store_scope.dart';
 import '../data/product_repository.dart';
 import '../data/security_repository.dart';
 import '../data/stock_ledger.dart';
@@ -49,6 +50,9 @@ class ImportRepository {
     try {
       return await _db.transaction((txn) async {
         await _authorize(selection.kind, txn);
+        if ({ImportKind.products, ImportKind.openingStock}.contains(selection.kind)) {
+          await MobileStoreScope.requireStandaloneStock(txn, 'Cet import');
+        }
         final plan = await _prepare(txn, selection);
         if (!plan.review.canApply) {
           if (plan.review.issues.isNotEmpty) {

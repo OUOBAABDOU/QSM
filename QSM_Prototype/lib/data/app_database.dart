@@ -9,18 +9,24 @@ import 'contacts_migration.dart';
 import 'delivery_database_migration.dart';
 import 'local_backup_repository.dart';
 import 'local_documents_migration.dart';
+import 'mobile_store_migration.dart';
 import 'operations_migrations.dart';
 import 'product_units_migration.dart';
 import 'purchase_database_migration.dart';
 import 'sales_database_migration.dart';
 import 'security_migration.dart';
+import 'shared_credit_migration.dart';
+import 'shared_purchases_migration.dart';
 import 'site_database_migration.dart';
+import 'store_device_migration.dart';
+import 'store_offline_migration.dart';
+import 'store_sync_migration.dart';
 import 'supplier_billing_migration.dart';
 
 class AppDatabase {
   AppDatabase._();
   static final AppDatabase instance = AppDatabase._();
-  static const schemaVersion = 21;
+  static const schemaVersion = 27;
   Database? _db;
 
   bool get isOpen => _db?.isOpen ?? false;
@@ -168,6 +174,24 @@ class AppDatabase {
     }
     if (oldVersion < 21 && newVersion >= 21) {
       await SalesDatabaseMigration.migrateV20ToV21(db);
+    }
+    if (oldVersion < 22 && newVersion >= 22) {
+      await migrateStoreDevices(db);
+    }
+    if (oldVersion < 23 && newVersion >= 23) {
+      await migrateStoreSync(db);
+    }
+    if (oldVersion < 24 && newVersion >= 24) {
+      await migrateStoreOffline(db);
+    }
+    if (oldVersion < 25 && newVersion >= 25) {
+      await migrateMobileStore(db);
+    }
+    if (oldVersion < 26 && newVersion >= 26) {
+      await migrateSharedPurchases(db);
+    }
+    if (oldVersion < 27 && newVersion >= 27) {
+      await migrateSharedCredit(db);
     }
   }
 

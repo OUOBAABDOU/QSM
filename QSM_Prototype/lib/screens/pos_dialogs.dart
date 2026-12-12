@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
 import '../data/money.dart';
+import '../data/mobile_store_scope.dart';
 import '../data/pos_repository.dart';
 import '../widgets/save_dialog.dart';
 import '../widgets/workflow_widgets.dart';
@@ -13,20 +14,29 @@ class PosDialogs {
   Future<bool> checkout(BuildContext context, DatabaseRow document) async {
     final options =
         _cashOptions(await repository.openSessions(), document['location_id']);
+    final credit = document['payment_mode'] == 'CREDIT';
+    final guestCredit = credit &&
+        await MobileStoreScope.of(repository.session.repository.db) ==
+            MobileStoreScope.guest;
     if (!context.mounted) return false;
     if (options.isEmpty)
       throw StateError('Ouvrir une session de caisse pour cet emplacement.');
     final total = amountInMinorUnits(document['grand_total'] as num);
     final payments = [if (total > 0) _TenderDraft(total)];
     var register = options.keys.first, change = 0;
+    var due = '';
     final key = const Uuid().v4();
     final saved = await workflowForm(context, 'Encaisser et valider la vente', [
       Text(
           "Vente ${document['document_number']} · total ${formatAmount(total)}"),
       workflowSelect('Session de caisse', options, (value) => register = value!,
           initial: register),
-      if (document['payment_mode'] == 'CREDIT')
+      if (credit) ...[
         const Text('Le montant non encaissé sera inscrit au compte du client.'),
+        workflowText('Échéance facultative (AAAA-MM-JJ)', (value) => due = value),
+      ],
+      if (guestCredit)
+        const Text('Le crédit et son acompte sont enregistrés après confirmation de l’hôte.'),
       StatefulBuilder(
           builder: (context, update) => Column(spacing: 8, children: [
                 for (final payment in payments)
@@ -77,7 +87,8 @@ class PosDialogs {
                       : null,
                   reference: nonEmpty(payment.reference)),
           ],
-          key);
+          key,
+          dueOn: nonEmpty(due));
     }, submitLabel: 'Valider et enregistrer');
     if (saved && context.mounted && change > 0) {
       await workflowDetails(context, 'Vente enregistrée',

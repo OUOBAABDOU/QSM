@@ -1,8 +1,10 @@
-# QSM — Prototype 1.12
+# QSM — Prototype 1.13
 
 Prototype de **QUINCAILLERIE STOCK MANAGER**, application Flutter destinée à Windows et Android.
 
 [Architecture UI Flutter et composants QSM](docs/architecture_ui_flutter.md)
+
+[Téléphone hôte Android, association par QR et étiquettes Code 128](docs/telephone_hote_qsm.md)
 
 ## Modules intégrés
 
@@ -18,7 +20,7 @@ Prototype de **QUINCAILLERIE STOCK MANAGER**, application Flutter destinée à W
 - Chantiers avec affectations, consommations et retours de matériel.
 - Factures fournisseurs avec suivi des règlements et du solde.
 - Base SQLite locale créée automatiquement dans le dossier Documents de l'utilisateur.
-- QSM met à niveau le schéma SQLite à la version 21 à l’ouverture.
+- QSM met à niveau le schéma SQLite à la version 27 à l’ouverture.
 - Stocks avancés avec lots, séries, seuils par emplacement, inventaires et réceptions partielles de transferts.
 - Comptes locaux, permissions par rôle et journal d’audit. Le propriétaire choisit ses identifiants au premier démarrage.
 - Contacts client ou fournisseur, soldes initiaux et règlements, avec reprise des ventes et factures dans les relevés.
@@ -121,7 +123,7 @@ Le fichier `scripts/start_windows.ps1` automatise la préparation et le lancemen
 ## Données et limites connues du prototype
 
 - Les comptes et les données sont locaux à chaque appareil. Ce prototype utilise SQLite sans synchronisation multi-appareils.
-- Sur ce poste, la version d’essai Windows se lance avec `build/qsm-1.6/QSM.exe` et reprend une copie de la base d’essai 0.8.
+- Sur ce poste, la version d’essai Windows se lance avec `flutter run -d windows` (ou `flutter build windows` puis `build/windows/x64/runner/Release/qsm.exe`).
 - L'archivage masque un produit sans le supprimer physiquement.
 - Les taux de taxe sont saisis par ligne. La caisse et les règlements fournisseurs utilisent deux décimales. QSM n’impose aucune devise.
 - L’état du stock indique les emplacements où la quantité disponible atteint ou descend sous le seuil minimum du produit.
@@ -131,8 +133,13 @@ Le fichier `scripts/start_windows.ps1` automatise la préparation et le lancemen
 
 ```text
 lib/
-  data/       Base SQLite et accès aux données
+  core/       Thème, formats et réseau
+  data/       Base SQLite, migrations et accès aux données
+  documents/  Génération PDF des documents commerciaux
+  features/   Tableaux de bord
+  imports/    Import Excel/CSV
   models/     Produits, mouvements et lignes de documents
+  reporting/  Exports et rapports
   screens/    Catalogue et écrans des modules
-  widgets/    Formulaires
+  widgets/    Formulaires et composants partagés
 ```

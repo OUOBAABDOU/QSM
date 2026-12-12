@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../data/app_database.dart';
+import '../data/mobile_store_scope.dart';
 import '../data/product_units_repository.dart';
 import '../data/purchase_repository.dart';
+import '../data/shared_purchase_operations.dart';
 import '../data/stock_repository.dart';
+import '../data/store_sync_repository.dart';
 import '../data/supplier_returns_repository.dart';
 import '../models/product_unit.dart';
 import '../widgets/purchase_forms.dart';
@@ -18,6 +21,9 @@ typedef _PurchaseData = ({
   List<Map<String, Object?>> products,
   List<Map<String, Object?>> locations,
   Map<String, List<ProductUnit>> conversions,
+  MobileStoreScope scope,
+  List<Map<String, Object?>> submissions,
+  String? syncIssue,
 });
 
 class PurchaseScreen extends StatefulWidget {
@@ -34,7 +40,30 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
   bool _orderOpen = false;
   late Future<_PurchaseData> _data = _load();
 
+  @override
+  void initState() {
+    super.initState();
+    StoreSyncRepository.updates.addListener(_reload);
+  }
+
+  @override
+  void dispose() {
+    StoreSyncRepository.updates.removeListener(_reload);
+    super.dispose();
+  }
+
+  void _reload() {
+    final data = _load();
+    setState(() {
+      _data = data;
+    });
+  }
+
   Future<_PurchaseData> _load() async {
+    final scope = await MobileStoreScope.of(_repository.db);
+    final shared = scope == MobileStoreScope.guest
+        ? await _repository.sharedStatus()
+        : (submissions: const <Map<String, Object?>>[], issue: null);
     final (orders, suppliers, products, locations, conversions) = await (
       _repository.purchaseOrders(),
       _repository.suppliers(),
@@ -48,6 +77,9 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
       products: products,
       locations: locations,
       conversions: conversions,
+      scope: scope,
+      submissions: shared.submissions,
+      syncIssue: shared.issue,
     );
   }
 
@@ -57,29 +89,30 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
       barrierDismissible: false,
       builder: (_) => form,
     );
-    if (mounted && saved == true) {
-      setState(() {
-        _data = _load();
-      });
-    }
+    if (mounted && saved == true) _reload();
   }
 
-  Future<void> _showOrder(Map<String, Object?> order) async {
+  Future<void> _showOrder(
+      Map<String, Object?> order, MobileStoreScope scope) async {
     if (_orderOpen) return;
     _orderOpen = true;
     try {
       final id = order['id'] as String;
-      final (lines, receipts, locations) = await (
+      final (lines, receipts, receiptLines, locations) = await (
         _repository.orderDetails(id),
         _repository.receiptHistory(purchaseOrderId: id),
+        _repository.receiptDetails(id),
         _stock.locations(),
       ).wait;
       if (!mounted) return;
       final pending =
           lines.where((line) => remainingQuantity(line) > 0).toList();
       final status = order['status'];
+      final localOnly = scope == MobileStoreScope.guest &&
+          order['shared_store_id'] == null;
       final canReceive =
-          (status == 'ORDERED' || status == 'PARTIALLY_RECEIVED') &&
+          !localOnly &&
+              (status == 'ORDERED' || status == 'PARTIALLY_RECEIVED') &&
               pending.isNotEmpty &&
               locations.isNotEmpty;
       final startReceipt = await showDialog<bool>(
@@ -95,6 +128,9 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
                 spacing: 8,
                 children: [
                   Text("${order['supplier_name']} · ${_statusLabel(status)}"),
+                  if (localOnly && pending.isNotEmpty)
+                    const Text(
+                        'Retrouve cette commande sur l’hôte pour réceptionner le reliquat.'),
                   if (order['notes'] case final String notes
                       when notes.isNotEmpty)
                     Text(notes),
@@ -106,7 +142,8 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
                       title: Text("${line['sku']} · ${line['product_name']}"),
                       subtitle: Text(
                         "${quantityText(unit.displayQuantity(line['quantity_received'] as num))} sur "
-                        "${quantityText(unit.enteredQuantity ?? line['quantity_ordered'] as num)} ${unit.name} reçus",
+                        "${quantityText(unit.enteredQuantity ?? line['quantity_ordered'] as num)} ${unit.name} reçus\n"
+                        "Reste ${quantityText(unit.displayQuantity(remainingQuantity(line)))} ${unit.name} à recevoir",
                       ),
                       trailing: Text(
                         (unit.enteredUnitPrice ?? line['unit_cost'] as num)
@@ -117,11 +154,17 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
                     const Divider(),
                     Text('Bons de réception',
                         style: Theme.of(dialogContext).textTheme.titleSmall),
-                    for (final receipt in receipts)
+                    for (final receipt in receipts) ...[
                       Text(
                         "${receipt['receipt_number']} · ${receipt['location_name']} · "
                         "${(receipt['received_at'] as String).split('T').first}",
+                        style: Theme.of(dialogContext).textTheme.labelLarge,
                       ),
+                      for (final line in receiptLines.where(
+                          (line) => line['receipt_id'] == receipt['id']))
+                        Text(
+                            "${line['sku']} · ${quantityText(line['quantity'] as num)} ${line['unit']}"),
+                    ],
                   ],
                 ],
               ),
@@ -141,8 +184,9 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
         ),
       );
       if (mounted && startReceipt == true) {
-        final lots =
-            await _repository.db.query('stock_lots', orderBy: 'lot_number');
+        final lots = scope == MobileStoreScope.standalone
+            ? await _repository.db.query('stock_lots', orderBy: 'lot_number')
+            : const <Map<String, Object?>>[];
         if (!mounted) return;
         await _showForm(PurchaseReceiptForm(
           repository: _repository,
@@ -245,26 +289,57 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
             ],
           ),
         ),
+        if (data.scope == MobileStoreScope.guest)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(
+                'Les commandes et les réceptions saisies ici sont validées par le téléphone hôte.'),
+          ),
+        if (data.syncIssue case final String issue)
+          ListTile(
+            leading: const Icon(Icons.warning_amber_outlined),
+            title: Text(issue),
+          ),
         Expanded(
-          child: data.orders.isEmpty
+          child: data.orders.isEmpty && data.submissions.isEmpty
               ? const Center(child: Text('Aucune commande.'))
               : ListView.separated(
-                  itemCount: data.orders.length,
+                  itemCount: data.submissions.length + data.orders.length,
                   separatorBuilder: (context, index) =>
                       const Divider(height: 1),
                   itemBuilder: (context, index) {
-                    final order = data.orders[index];
+                    if (index < data.submissions.length) {
+                      return _submissionTile(data.submissions[index]);
+                    }
+                    final order = data.orders[index - data.submissions.length];
                     return ListTile(
                       title: Text(order['order_number'] as String),
                       subtitle: Text(
                           "${order['supplier_name']} · ${_statusLabel(order['status'])}"),
                       trailing: const Icon(Icons.chevron_right),
-                      onTap: () => _showOrder(order),
+                      onTap: () => _showOrder(order, data.scope),
                     );
                   },
                 ),
         ),
       ],
+    );
+  }
+
+  Widget _submissionTile(Map<String, Object?> submission) {
+    final type = submission['kind'] == purchaseOrderOperation
+        ? 'Commande'
+        : 'Réception';
+    final (status, icon) = switch (submission['state']) {
+      'REVIEW' => ('À vérifier', Icons.warning_amber_outlined),
+      'SYNCED' => ('Validée par l’hôte · affichage en cours', Icons.sync),
+      _ => ('En attente d’envoi', Icons.schedule),
+    };
+    final reason = submission['review_reason'] as String?;
+    return ListTile(
+      leading: Icon(icon),
+      title: Text("$type ${submission['reference']}"),
+      subtitle: Text(reason == null ? status : '$status · $reason'),
     );
   }
 

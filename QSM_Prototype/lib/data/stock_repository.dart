@@ -1,11 +1,12 @@
 import 'package:sqflite/sqflite.dart';
-import 'package:uuid/uuid.dart';
 import 'app_database.dart';
 import '../models/stock_movement.dart';
+import 'mobile_store_scope.dart';
+import 'security_repository.dart';
 import 'stock_ledger.dart';
+import 'store_operation_queue.dart';
 
 class StockRepository {
-  final _uuid = const Uuid();
   Database get _db => AppDatabase.instance.db;
 
   Future<List<Map<String, Object?>>> locations() =>
@@ -47,15 +48,22 @@ class StockRepository {
       required String locationId,
       required double quantity,
       String? reference,
-      String? note}) async {
+      String? note,
+      QsmSession? actor}) async {
     _validateQuantity(quantity);
-    await _insert(
-        productId: productId,
-        type: 'RECEIPT',
-        quantity: quantity,
-        toLocationId: locationId,
-        reference: reference,
-        note: note);
+    await _db.transaction((txn) async {
+      await actor?.check('stock.adjust', executor: txn);
+      await StockLedger.requireLocation(txn, locationId);
+      final id = await StockLedger.record(txn,
+          productId: productId,
+          movement: 'RECEIPT',
+          quantity: quantity,
+          toLocationId: locationId,
+          reference: reference,
+          note: note);
+      await StoreOperationQueue.recordReceipt(txn,
+          id: id, reference: reference, actorId: actor?.userId);
+    });
   }
 
   Future<void> issue(
@@ -66,6 +74,7 @@ class StockRepository {
       String? note}) async {
     _validateQuantity(quantity);
     await _db.transaction((txn) async {
+      await MobileStoreScope.requireStandaloneStock(txn, 'La sortie manuelle');
       await StockLedger.withdraw(txn,
           productId: productId,
           locationId: locationId,
@@ -122,30 +131,6 @@ class StockRepository {
       ),0) AS balance FROM stock_movements WHERE product_id = ?
     ''', [locationId, locationId, productId]);
     return (rows.first['balance'] as num).toDouble();
-  }
-
-  Future<void> _insert(
-      {required String productId,
-      required String type,
-      required double quantity,
-      String? fromLocationId,
-      String? toLocationId,
-      String? reference,
-      String? note}) async {
-    await _db.insert(
-        'stock_movements',
-        {
-          'id': _uuid.v4(),
-          'product_id': productId,
-          'movement_type': type,
-          'quantity': quantity,
-          'from_location_id': fromLocationId,
-          'to_location_id': toLocationId,
-          'reference': reference,
-          'note': note,
-          'created_at': DateTime.now().toIso8601String(),
-        },
-        conflictAlgorithm: ConflictAlgorithm.abort);
   }
 
   Future<List<StockMovement>> history(

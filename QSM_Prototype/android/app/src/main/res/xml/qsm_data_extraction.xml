@@ -1,0 +1,10 @@
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="qsm_sync" />
+        <exclude domain="root" path="app_flutter/qsm" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="qsm_sync" />
+        <exclude domain="root" path="app_flutter/qsm" />
+    </device-transfer>
+</data-extraction-rules>

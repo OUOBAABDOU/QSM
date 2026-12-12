@@ -160,7 +160,7 @@ class _ProductFormState extends State<ProductForm> {
                     isExpanded: true,
                     decoration:
                         const InputDecoration(labelText: 'Unité de mesure'),
-                    items: productUnits
+                    items: {...productUnits, _unit}
                         .map((u) => DropdownMenuItem(value: u, child: Text(u)))
                         .toList(),
                     onChanged: (v) => setState(() => _unit = v ?? 'pièce')),

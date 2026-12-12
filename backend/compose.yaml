@@ -1,0 +1,20 @@
+name: qsm-pilot
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: qsm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Définir POSTGRES_PASSWORD}
+      POSTGRES_DB: qsm
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "qsm", "-d", "qsm"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+volumes:
+  pgdata:
+

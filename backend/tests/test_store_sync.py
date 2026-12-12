@@ -1,0 +1,147 @@
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.models import OutboxEvent, StockMovement
+from app.seed import provision_user
+from conftest import API, TEST_PASSWORD
+from test_sales import new_product, stock
+
+
+@pytest.fixture
+def shared_store(pilot):
+    product = new_product(pilot)
+    with Session(pilot.engine) as db, db.begin():
+        provision_user(db, "magasinier", TEST_PASSWORD, "Magasinier", "STOCK_KEEPER")
+        provision_user(db, "caissier", TEST_PASSWORD, "Caissier", "CASHIER")
+
+    def link(login):
+        account = pilot.client.post(f"{API}/auth/login", json={"login": login, "password": TEST_PASSWORD})
+        assert account.status_code == 200, account.text
+        grant = pilot.client.post(f"{API}/devices/pairing-codes", json={"login": login})
+        assert grant.status_code == 201, grant.text
+        headers = {"Authorization": f"Bearer {account.json()['access_token']}"}
+        device_id = str(uuid4())
+        paired = pilot.client.post(f"{API}/devices/associate", headers=headers, json={
+            "device_id": device_id, "name": f"Téléphone {login}", "code": grant.json()["code"],
+        })
+        assert paired.status_code == 200, paired.text
+        return f"{API}/devices/{device_id}", headers
+
+    keeper, cashier = link("magasinier"), link("caissier")
+    for path, headers in (keeper, cashier):
+        response = pilot.client.get(f"{path}/starting-stock", headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.json()["position"] == 1
+        assert response.json()["balances"][0]["on_hand_qty"] == "10.000000"
+    return product, response.json()["device"]["store_id"], keeper, cashier
+
+
+def _submit(pilot, device, body):
+    path, headers = device
+    return pilot.client.post(f"{path}/operations", headers=headers, json=body)
+
+
+def _changes(pilot, device, store, after=1, limit=100):
+    path, headers = device
+    result = pilot.client.get(f"{path}/changes", headers=headers, params={
+        "store_id": store, "after": after, "limit": limit,
+    })
+    assert result.status_code == 200, result.text
+    return result.json()
+
+
+def _line(pilot, product, quantity):
+    return {"location_id": pilot.location_id, "product_id": product, "quantity": quantity}
+
+
+def _payment(amount):
+    return {"id": str(uuid4()), "method": "cash", "amount_minor": amount}
+
+
+def test_receive_twenty_and_sell_two_once_across_devices(pilot, shared_store):
+    product, store_id, keeper, cashier = shared_store
+    receipt = {
+        "store_id": store_id, "id": str(uuid4()), "kind": "RECEIPT", "reference": "REC-001",
+        "stock": [_line(pilot, product, "20")],
+    }
+    assert _submit(pilot, cashier, receipt).status_code == 403
+    received = _submit(pilot, keeper, receipt)
+    assert received.status_code == 200, received.text
+    assert _submit(pilot, keeper, receipt).json() == received.json()
+
+    payment = _payment(1_100_000)
+    sale = {
+        "store_id": store_id, "id": str(uuid4()), "kind": "SALE", "reference": "VTE-002",
+        "stock": [_line(pilot, product, "-2")], "total_minor": 1_100_000, "payments": [payment],
+    }
+    assert _submit(pilot, keeper, sale).status_code == 403
+    sold = _submit(pilot, cashier, sale)
+    assert sold.status_code == 200, sold.text
+    assert _submit(pilot, cashier, sale).json() == sold.json()
+    different = _submit(pilot, cashier, {**sale, "reference": "VTE-003"})
+    assert different.status_code == 409
+    assert different.json()["detail"]["code"] == "REPLAY_CONFLICT"
+    assert stock(pilot, product) == Decimal(28)
+
+    first = _changes(pilot, cashier, store_id, limit=1)
+    assert first == {"changes": [received.json()], "has_more": True}
+    assert _changes(pilot, cashier, store_id, after=2) == {"changes": [sold.json()], "has_more": False}
+    assert _changes(pilot, cashier, store_id, after=3) == {"changes": [], "has_more": False}
+    keeper_feed = _changes(pilot, keeper, store_id)["changes"]
+    assert [change["position"] for change in keeper_feed] == [2, 3]
+    assert keeper_feed[1]["operation"]["stock"] == sold.json()["operation"]["stock"]
+    assert keeper_feed[1]["operation"]["payments"] == []
+    assert keeper_feed[1]["operation"]["total_minor"] is None
+    with Session(pilot.engine) as db:
+        assert db.scalar(select(func.count()).select_from(StockMovement)) == 3
+        changes = db.scalars(select(OutboxEvent).where(OutboxEvent.store_position.is_not(None))).all()
+        assert [p for event in changes for p in event.payload["operation"]["payments"]] == [payment]
+
+
+def test_rejected_sale_changes_neither_stock_nor_journal(pilot, shared_store):
+    product, store_id, _, cashier = shared_store
+    response = _submit(pilot, cashier, {
+        "store_id": store_id, "id": str(uuid4()), "kind": "SALE", "reference": "VTE-003",
+        "stock": [_line(pilot, product, "-2"), _line(pilot, product, "-9")],
+        "total_minor": 6_050_000, "payments": [_payment(6_050_000)],
+    })
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "INSUFFICIENT_STOCK"
+    assert stock(pilot, product) == Decimal(10)
+    assert _changes(pilot, cashier, store_id) == {"changes": [], "has_more": False}
+    path, headers = cashier
+    stale = pilot.client.get(f"{path}/changes", headers=headers, params={"store_id": store_id, "after": 2})
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["code"] == "STORE_CURSOR_CHANGED"
+    with Session(pilot.engine) as db:
+        assert db.scalar(select(func.count()).select_from(StockMovement)) == 1
+
+
+def test_later_payment_cannot_be_duplicated_or_exceed_the_sale(pilot, shared_store):
+    product, store_id, _, cashier = shared_store
+    sale = {
+        "store_id": store_id, "id": str(uuid4()), "kind": "SALE", "reference": "VTE-004",
+        "stock": [_line(pilot, product, "-1")], "total_minor": 550_000,
+        "payments": [_payment(150_000)],
+    }
+    assert _submit(pilot, cashier, sale).status_code == 200
+    balance = {
+        "store_id": store_id, "id": str(uuid4()), "kind": "PAYMENT", "reference": "SOLDE-004",
+        "sale_id": sale["id"], "payments": [_payment(400_000)],
+    }
+    accepted = _submit(pilot, cashier, balance)
+    assert accepted.status_code == 200, accepted.text
+    assert _submit(pilot, cashier, balance).json() == accepted.json()
+    duplicate = _submit(pilot, cashier, {**balance, "id": str(uuid4())})
+    assert duplicate.status_code == 409
+    assert duplicate.json()["detail"]["code"] == "PAYMENT_ALREADY_SHARED"
+    excess = _submit(pilot, cashier, {**balance, "id": str(uuid4()), "payments": [_payment(1)]})
+    assert excess.status_code == 409
+    assert excess.json()["detail"]["code"] == "STORE_PAYMENT_EXCESS"
+    assert [change["operation"]["kind"] for change in _changes(pilot, cashier, store_id)["changes"]] == [
+        "SALE", "PAYMENT",
+    ]
