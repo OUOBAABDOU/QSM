@@ -426,20 +426,30 @@ class StoreSyncRepository {
               productId: product,
               locationId: location,
               portion: StockPortion(delta),
-              movement: kind == 'RECEIPT' ? 'RECEIPT' : 'ADJUSTMENT_IN',
+              movement: switch (kind) {
+                'RECEIPT' => 'RECEIPT',
+                'TRANSFER' => 'TRANSFER_IN',
+                _ => 'ADJUSTMENT_IN',
+              },
               reference: reference,
               note: note,
-              lineId: linkedReceipt ? line['receipt_line_id'] as String : null);
+              lineId: linkedReceipt ? line['receipt_line_id'] as String : null,
+              storeShared: true);
         } else {
           await StockLedger.withdraw(txn,
               productId: product,
               locationId: location,
               quantity: -delta,
-              movement: kind == 'SALE' ? 'ISSUE' : 'ADJUSTMENT_OUT',
+              movement: switch (kind) {
+                'SALE' => 'ISSUE',
+                'TRANSFER' => 'TRANSFER_OUT',
+                _ => 'ADJUSTMENT_OUT',
+              },
               reference: reference,
               note: note,
               selectLot: true,
-              selectSerial: true);
+              selectSerial: true,
+              storeShared: true);
         }
       }
     }

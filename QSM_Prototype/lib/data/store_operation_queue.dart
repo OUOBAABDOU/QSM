@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
+import 'package:uuid/uuid.dart';
 
 import '../models/cash_payment_input.dart';
 import 'mobile_store_protocol.dart';
@@ -120,6 +121,45 @@ class StoreOperationQueue {
       'created_at': utcNow(),
       'payload': jsonEncode(operation),
     });
+  }
+
+  static Future<void> recordTransfer(
+    Transaction txn, {
+    required String productId,
+    required String fromLocationId,
+    required String toLocationId,
+    required double quantity,
+    String? reference,
+    String? actorId,
+  }) async {
+    final queue = await _active(txn);
+    if (queue == null) return;
+    final product = (await txn.query('products',
+            columns: ['sku', 'server_id', 'active'],
+            where: 'id = ?',
+            whereArgs: [productId]))
+        .single;
+    Future<MobileRow> location(String id) async =>
+        (await txn.query('stock_locations',
+                columns: ['code', 'server_id', 'active'],
+                where: 'id = ?',
+                whereArgs: [id]))
+            .single;
+    final from = await location(fromLocationId);
+    final to = await location(toLocationId);
+    MobileRow line(MobileRow location, double delta) => {
+          'sku': product['sku'],
+          'location_code': location['code'],
+          'product_id': product['server_id'],
+          'location_id': location['server_id'],
+          'product_active': product['active'],
+          'location_active': location['active'],
+          'lot_id': null,
+          'serial_id': null,
+          'delta': delta,
+        };
+    await queue._record(const Uuid().v4(), 'TRANSFER', reference, actorId,
+        movements: [line(from, -quantity), line(to, quantity)]);
   }
 
   static Future<void> recordSale(Transaction txn, String id, String? actorId,
@@ -243,11 +283,13 @@ class StoreOperationQueue {
     final label = switch (kind) {
       'RECEIPT' => 'Réception',
       'SALE' => 'Vente',
+      'TRANSFER' => 'Transfert',
       _ => 'Encaissement',
     };
     final givenReference = reference?.trim() ?? '';
     final number = givenReference.isEmpty ? '$label $id' : givenReference;
-    final requiredRole = kind == 'RECEIPT' ? 'STOCK_KEEPER' : 'CASHIER';
+    final requiredRole =
+        kind == 'RECEIPT' || kind == 'TRANSFER' ? 'STOCK_KEEPER' : 'CASHIER';
     if (_link['role'] != 'OWNER' && _link['role'] != requiredRole) {
       reason ??=
           'Le compte serveur associé ne peut pas partager cette opération.';

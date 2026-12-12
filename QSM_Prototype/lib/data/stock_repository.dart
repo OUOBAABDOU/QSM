@@ -91,11 +91,13 @@ class StockRepository {
       required String toLocationId,
       required double quantity,
       String? reference,
-      String? note}) async {
+      String? note,
+      QsmSession? actor}) async {
     if (fromLocationId == toLocationId)
       throw ArgumentError('Choisir deux emplacements différents.');
     _validateQuantity(quantity);
     await _db.transaction((txn) async {
+      await actor?.check('stock.adjust', executor: txn);
       final portions = await StockLedger.withdraw(txn,
           productId: productId,
           locationId: fromLocationId,
@@ -103,7 +105,8 @@ class StockRepository {
           movement: 'TRANSFER_OUT',
           reference: reference,
           note: note,
-          serialStatus: 'IN_TRANSIT');
+          serialStatus: 'IN_TRANSIT',
+          storeShared: true);
       for (final portion in portions) {
         await StockLedger.deposit(txn,
             productId: productId,
@@ -111,8 +114,16 @@ class StockRepository {
             portion: portion,
             movement: 'TRANSFER_IN',
             reference: reference,
-            note: note);
+            note: note,
+            storeShared: true);
       }
+      await StoreOperationQueue.recordTransfer(txn,
+          productId: productId,
+          fromLocationId: fromLocationId,
+          toLocationId: toLocationId,
+          quantity: quantity,
+          reference: reference,
+          actorId: actor?.userId);
     });
   }
 

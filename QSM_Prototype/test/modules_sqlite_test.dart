@@ -53,7 +53,9 @@ Future<QsmSession> _pairedOwner(Database db,
   return session;
 }
 
-StoreStartingStock _startingStock(QsmSession session) => StoreStartingStock({
+StoreStartingStock _startingStock(QsmSession session,
+        {List<Map<String, Object?>> extraLocations = const []}) =>
+    StoreStartingStock({
       'device': {
         'device_id': session.deviceId,
         'store_id': 'magasin-test',
@@ -67,6 +69,7 @@ StoreStartingStock _startingStock(QsmSession session) => StoreStartingStock({
           'name': 'Magasin principal',
           'location_type': 'STORE',
         },
+        ...extraLocations,
       ],
       'products': [
         {
@@ -199,6 +202,52 @@ void main() {
     expect(
         await db.query('stock_movements', where: "movement_type = 'OPENING'"),
         hasLength(1));
+  });
+
+  test('Un transfert sur appareil associé rejoint le journal du magasin',
+      () async {
+    final db = await openDatabaseForTest();
+    final session = await _pairedOwner(db);
+    await StoreDeviceRepository(session).importStartingStock(_startingStock(
+        session,
+        extraLocations: [
+          {
+            'id': 'emplacement-depot',
+            'code': 'DEP-01',
+            'name': 'Dépôt principal',
+            'location_type': 'WAREHOUSE',
+          },
+        ]));
+    final product =
+        (await ProductRepository().list(barcode: 'TEST-PIECE')).single;
+    await StockRepository().transfer(
+      productId: product.id,
+      fromLocationId: _store,
+      toLocationId: _warehouse,
+      quantity: 5,
+      reference: 'TRF-TEST',
+      actor: session,
+    );
+    expect(await StockRepository().balance(product.id, _store), 23);
+    expect(await StockRepository().balance(product.id, _warehouse), 5);
+    final operation = (await db.query('qsm_outgoing_operations')).single;
+    expect(operation['kind'], 'TRANSFER');
+    expect(operation['state'], 'PENDING');
+    final payload = jsonDecode(operation['payload'] as String) as Map;
+    expect(payload['kind'], 'TRANSFER');
+    expect(payload['reference'], 'TRF-TEST');
+    expect(payload['stock'], [
+      {
+        'product_id': 'produit-serveur',
+        'location_id': 'emplacement-serveur',
+        'quantity': '-5.0'
+      },
+      {
+        'product_id': 'produit-serveur',
+        'location_id': 'emplacement-depot',
+        'quantity': '5.0'
+      },
+    ]);
   });
 
   test('Une base v22 vérifie ses soldes sans ajouter de mouvement', () async {

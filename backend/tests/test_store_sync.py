@@ -1,11 +1,11 @@
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import OutboxEvent, StockMovement
+from app.models import Location, OutboxEvent, StockMovement
 from app.seed import provision_user
 from conftest import API, TEST_PASSWORD
 from test_sales import new_product, stock
@@ -119,6 +119,51 @@ def test_rejected_sale_changes_neither_stock_nor_journal(pilot, shared_store):
     assert stale.json()["detail"]["code"] == "STORE_CURSOR_CHANGED"
     with Session(pilot.engine) as db:
         assert db.scalar(select(func.count()).select_from(StockMovement)) == 1
+
+
+def test_transfer_between_locations_is_shared_once(pilot, shared_store):
+    product, store_id, keeper, cashier = shared_store
+    with Session(pilot.engine) as db, db.begin():
+        depot = Location(
+            store_id=UUID(store_id), code="DEP-01", name="Dépôt", location_type="WAREHOUSE"
+        )
+        db.add(depot)
+        db.flush()
+        depot_id = str(depot.id)
+
+    def balance(location_id):
+        result = pilot.client.get(
+            f"{API}/stock", params={"location_id": location_id, "product_id": product}
+        )
+        assert result.status_code == 200, result.text
+        return Decimal(result.json()["on_hand_qty"])
+
+    transfer = {
+        "store_id": store_id, "id": str(uuid4()), "kind": "TRANSFER", "reference": "TRF-001",
+        "stock": [
+            _line(pilot, product, "-3"),
+            {"location_id": depot_id, "product_id": product, "quantity": "3"},
+        ],
+    }
+    assert _submit(pilot, cashier, transfer).status_code == 403
+    accepted = _submit(pilot, keeper, transfer)
+    assert accepted.status_code == 200, accepted.text
+    assert _submit(pilot, keeper, transfer).json() == accepted.json()
+
+    unbalanced = _submit(pilot, keeper, {
+        **transfer, "id": str(uuid4()),
+        "stock": [
+            _line(pilot, product, "-3"),
+            {"location_id": depot_id, "product_id": product, "quantity": "4"},
+        ],
+    })
+    assert unbalanced.status_code == 422
+    assert unbalanced.json()["detail"]["code"] == "INVALID_STORE_OPERATION"
+
+    assert balance(pilot.location_id) == Decimal(7)
+    assert balance(depot_id) == Decimal(3)
+    changes = _changes(pilot, keeper, store_id)["changes"]
+    assert changes[-1]["operation"]["kind"] == "TRANSFER"
 
 
 def test_later_payment_cannot_be_duplicated_or_exceed_the_sale(pilot, shared_store):

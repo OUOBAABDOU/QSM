@@ -259,7 +259,7 @@ class StockOperation(Identified, Base):
     __tablename__ = "stock_operations"
     __table_args__ = (
         Index("uq_stock_sale_operation", "sale_id", unique=True, postgresql_where=text("kind = 'SALE'")),
-        CheckConstraint("kind IN ('OPENING','ADJUSTMENT','RECEIPT','SALE','SYNC_SALE')", name="ck_stock_operation_kind"),
+        CheckConstraint("kind IN ('OPENING','ADJUSTMENT','RECEIPT','SALE','SYNC_SALE','SYNC_TRANSFER')", name="ck_stock_operation_kind"),
         CheckConstraint("(kind = 'SALE') = (sale_id IS NOT NULL)", name="ck_stock_operation_sale"),
     )
     store_id: Mapped[UUID] = mapped_column(ForeignKey("stores.id"))

@@ -76,6 +76,11 @@ void main() {
           displayName: 'Caissier',
           password: password,
           role: 'CASHIER');
+      await security.createEmployee(owner,
+          username: 'keeper',
+          displayName: 'Magasinier',
+          password: password,
+          role: 'STOCK_KEEPER');
 
       final products = ProductRepository(executor: db);
       await products.save(
@@ -316,6 +321,80 @@ void main() {
       final records = mobileObject(customerSnapshot['data']);
       expect((records['credits'] as List).single['due_on'], '2027-01-30');
       expect((records['payments'] as List).single['amount_minor'], 200000);
+
+      final keeperAccess = mobileObject(await api.dispatch(
+              'POST', '/auth/login',
+              address: '192.168.43.3',
+              body: {'login': 'keeper', 'password': password}))['access_token']
+          as String;
+      final keeperInvitation = await db.transaction((txn) async =>
+          MobileStoreAccess.invite(
+              txn, await MobileStoreAccess.owner(txn, owner), 'keeper'));
+      final keeperPeer = const Uuid().v4();
+      await api.dispatch('POST', '/devices/associate',
+          token: keeperAccess,
+          body: {
+            'device_id': keeperPeer,
+            'name': 'Tablette magasin',
+            'code': keeperInvitation['code'],
+            'expected_store_id': store,
+          });
+      final keeperSync = mobileObject(await api.dispatch(
+              'POST', '/devices/$keeperPeer/sync-access',
+              token: keeperAccess,
+              body: {'store_id': store}))['token']
+          as String;
+
+      final warehouse = 'location_warehouse_main';
+      final transfer = <String, Object?>{
+        'id': const Uuid().v4(),
+        'kind': 'TRANSFER',
+        'reference': 'TRF-TEST',
+        'stock': [
+          {'product_id': product.id, 'location_id': location, 'quantity': '-1'},
+          {'product_id': product.id, 'location_id': warehouse, 'quantity': '1'},
+        ],
+        'payments': <Object>[],
+      };
+      await expectLater(
+          api.dispatch('POST', '/devices/$peer/operations',
+              token: access, body: {'store_id': store, ...transfer}),
+          throwsA(isA<MobileStoreError>().having(
+              (error) => error.code, 'code', 'STORE_OPERATION_DENIED')));
+      await expectLater(
+          api.dispatch('POST', '/devices/$keeperPeer/operations',
+              token: keeperSync,
+              body: {
+                'store_id': store,
+                ...transfer,
+                'id': const Uuid().v4(),
+                'stock': [
+                  {
+                    'product_id': product.id,
+                    'location_id': location,
+                    'quantity': '-1'
+                  },
+                  {
+                    'product_id': product.id,
+                    'location_id': warehouse,
+                    'quantity': '2'
+                  },
+                ],
+              }),
+          throwsA(isA<MobileStoreError>().having(
+              (error) => error.code, 'code', 'INVALID_REQUEST')));
+      final transferred = await api.dispatch(
+          'POST', '/devices/$keeperPeer/operations',
+          token: keeperSync,
+          body: {'store_id': store, ...transfer});
+      expect(
+          await api.dispatch('POST', '/devices/$keeperPeer/operations',
+              token: keeperSync,
+              body: {'store_id': store, ...transfer}),
+          transferred);
+      expect(await MobileStoreLedger.stockAt(db, product.id, location), 0);
+      expect(await MobileStoreLedger.stockAt(db, product.id, warehouse),
+          1000000);
 
       final cash = CashRepository(db);
       final cashSession = await cash.openSession(

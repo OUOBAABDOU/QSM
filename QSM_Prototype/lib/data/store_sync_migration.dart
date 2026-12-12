@@ -29,11 +29,12 @@ Future<void> migrateStoreSync(DatabaseExecutor db) async {
 }
 
 Future<void> createStoreOutgoingOperations(DatabaseExecutor db,
-    {bool purchases = false, bool customers = false}) async {
+    {bool purchases = false, bool customers = false, bool transfers = false}) async {
   final kinds = [
     "'RECEIPT','SALE','PAYMENT'",
     if (purchases) "'PURCHASE_ORDER','PURCHASE_RECEIPT'",
     if (customers) "'CUSTOMER','CREDIT_PAYMENT'",
+    if (transfers) "'TRANSFER'",
   ].join(',');
   await db.execute('''
     CREATE TABLE qsm_outgoing_operations (
@@ -60,12 +61,13 @@ Future<void> createStoreOutgoingOperations(DatabaseExecutor db,
 }
 
 Future<void> expandStoreOutgoingOperations(DatabaseExecutor db,
-    {bool customers = false}) async {
+    {bool customers = false, bool transfers = false}) async {
   await db.execute('''
     ALTER TABLE qsm_outgoing_operations RENAME TO qsm_outgoing_operations_old
   ''');
   await db.execute('DROP INDEX qsm_outgoing_by_state');
-  await createStoreOutgoingOperations(db, purchases: true, customers: customers);
+  await createStoreOutgoingOperations(db,
+      purchases: true, customers: customers, transfers: transfers);
   const columns = '''
     rowid, id, store_id, server_login, kind, reference, actor_user_id, payload,
     created_at, state, server_position, review_reason, evidence
@@ -76,3 +78,6 @@ Future<void> expandStoreOutgoingOperations(DatabaseExecutor db,
   ''');
   await db.execute('DROP TABLE qsm_outgoing_operations_old');
 }
+
+Future<void> migrateStoreTransfers(DatabaseExecutor db) =>
+    expandStoreOutgoingOperations(db, customers: true, transfers: true);

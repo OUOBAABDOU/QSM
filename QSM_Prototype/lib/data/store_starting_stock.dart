@@ -138,7 +138,7 @@ class StoreStartingStock {
         locationId: localLocations[entry.key.$2]!,
         portion: StockPortion(entry.value),
         movement: 'OPENING',
-        fromStoreSnapshot: true,
+        storeShared: true,
         reference: 'STOCK-DE-DEPART',
         note: 'Solde du magasin au ${capturedAt.toIso8601String()}',
       );

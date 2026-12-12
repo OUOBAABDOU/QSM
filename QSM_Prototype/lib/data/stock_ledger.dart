@@ -105,6 +105,7 @@ class StockLedger {
     String? lotId,
     bool selectSerial = false,
     String? serialId,
+    bool storeShared = false,
   }) async {
     final portions = await allocate(txn,
         productId: productId,
@@ -131,7 +132,7 @@ class StockLedger {
               'Ce numéro de série est indisponible à cet emplacement.');
       }
       await _movement(txn, productId, portion, movement, locationId, null,
-          reference, note, lineId);
+          reference, note, lineId, storeShared: storeShared);
     }
     return portions;
   }
@@ -145,7 +146,7 @@ class StockLedger {
     String? reference,
     String? note,
     String? lineId,
-    bool fromStoreSnapshot = false,
+    bool storeShared = false,
   }) async {
     if (!portion.quantity.isFinite || portion.quantity <= 0)
       throw ArgumentError('Quantité invalide.');
@@ -177,7 +178,7 @@ class StockLedger {
     }
     return _movement(txn, productId, portion, movement, null, locationId,
         reference, note, lineId,
-        fromStoreSnapshot: fromStoreSnapshot);
+        storeShared: storeShared);
   }
 
   static Future<String> record(
@@ -203,10 +204,10 @@ class StockLedger {
       String? reference,
       String? note,
       String? line,
-      {bool fromStoreSnapshot = false}) async {
+      {bool storeShared = false}) async {
     if (portion.lotId != null ||
         portion.serialId != null ||
-        !{'RECEIPT', 'ISSUE'}.contains(type) && !fromStoreSnapshot) {
+        !{'RECEIPT', 'ISSUE'}.contains(type) && !storeShared) {
       await MobileStoreScope.requireStandaloneStock(txn, 'Ce mouvement');
     }
     final id = const Uuid().v4();

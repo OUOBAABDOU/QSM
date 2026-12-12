@@ -274,11 +274,12 @@ class MobileStoreLedger {
     final customer = kind == customerOperation;
     final creditPayment = kind == creditPaymentOperation;
     final creditSale = kind == 'SALE' && raw['credit'] != null;
-    final needed = kind == 'RECEIPT' ? 'STOCK_KEEPER' : 'CASHIER';
+    final needed =
+        kind == 'RECEIPT' || kind == 'TRANSFER' ? 'STOCK_KEEPER' : 'CASHIER';
     if (!purchase &&
         !customer &&
         !creditPayment &&
-        !{'RECEIPT', 'SALE', 'PAYMENT'}.contains(kind)) {
+        !{'RECEIPT', 'SALE', 'PAYMENT', 'TRANSFER'}.contains(kind)) {
       throw invalidMobileRequest;
     }
     if (purchase
@@ -318,6 +319,11 @@ class MobileStoreLedger {
         !creditSale && raw['credit'] != null ||
         !creditPayment && raw['credit_id'] != null ||
         kind == 'RECEIPT' &&
+            (stock.isEmpty ||
+                payments.isNotEmpty ||
+                total != null ||
+                saleId != null) ||
+        kind == 'TRANSFER' &&
             (stock.isEmpty ||
                 payments.isNotEmpty ||
                 total != null ||
@@ -416,11 +422,26 @@ class MobileStoreLedger {
       final product = mobileText(line, 'product_id', 100);
       final location = mobileText(line, 'location_id', 100);
       final delta = mobileMicros(line['quantity']);
-      if (kind == 'SALE' ? delta >= 0 : delta <= 0) throw invalidMobileRequest;
+      if (kind == 'SALE'
+          ? delta >= 0
+          : kind == 'TRANSFER'
+              ? delta == 0
+              : delta <= 0) {
+        throw invalidMobileRequest;
+      }
       final key = (product, location);
       final combined = (movements[key] ?? 0) + delta;
       if (combined.abs() > maxMobileMicros) throw invalidMobileRequest;
       movements[key] = combined;
+    }
+    if (kind == 'TRANSFER') {
+      final net = <String, int>{};
+      for (final entry in movements.entries) {
+        net[entry.key.$1] = (net[entry.key.$1] ?? 0) + entry.value;
+      }
+      if (net.values.any((quantity) => quantity != 0)) {
+        throw invalidMobileRequest;
+      }
     }
     for (final entry in movements.entries) {
       final (product, location) = entry.key;

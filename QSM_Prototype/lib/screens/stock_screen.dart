@@ -118,6 +118,7 @@ class _StockScreenState extends State<StockScreen> {
               quantity: quantity,
               reference: reference,
               note: note,
+              actor: widget.session,
             ),
         },
         content: Column(

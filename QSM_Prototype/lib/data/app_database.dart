@@ -26,7 +26,7 @@ import 'supplier_billing_migration.dart';
 class AppDatabase {
   AppDatabase._();
   static final AppDatabase instance = AppDatabase._();
-  static const schemaVersion = 27;
+  static const schemaVersion = 28;
   Database? _db;
 
   bool get isOpen => _db?.isOpen ?? false;
@@ -192,6 +192,9 @@ class AppDatabase {
     }
     if (oldVersion < 27 && newVersion >= 27) {
       await migrateSharedCredit(db);
+    }
+    if (oldVersion < 28 && newVersion >= 28) {
+      await migrateStoreTransfers(db);
     }
   }
 

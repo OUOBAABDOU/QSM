@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -36,7 +37,7 @@ class SharedPayment(RequestBody):
 
 class SharedOperation(RequestBody):
     id: UUID
-    kind: Literal["RECEIPT", "SALE", "PAYMENT", "ADJUSTMENT"]
+    kind: Literal["RECEIPT", "SALE", "PAYMENT", "ADJUSTMENT", "TRANSFER"]
     reference: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
     stock: list[SharedMovement] = Field(default_factory=list, max_length=500)
     payments: list[SharedPayment] = Field(default_factory=list, max_length=50)
@@ -98,6 +99,21 @@ def _check_operation(body: DeviceOperation, role: str) -> None:
     elif body.kind == "PAYMENT":
         required = "CASHIER"
         valid = not body.stock and len(body.payments) == 1 and body.total_minor is None
+    elif body.kind == "TRANSFER":
+        required = "STOCK_KEEPER"
+        net: dict[UUID, Decimal] = {}
+        for line in body.stock:
+            net[line.product_id] = net.get(line.product_id, Decimal(0)) + line.quantity
+        valid = (
+            body.stock
+            and all(line.quantity != 0 for line in body.stock)
+            and not body.payments
+            and body.total_minor is None
+            and body.sale_id is None
+            and any(line.quantity > 0 for line in body.stock)
+            and any(line.quantity < 0 for line in body.stock)
+            and all(quantity == 0 for quantity in net.values())
+        )
     else:
         raise problem(422, "INVALID_STORE_OPERATION", "Cette opération ne peut pas être envoyée par un appareil.")
     if role not in {"OWNER", required}:
@@ -165,7 +181,8 @@ def submit_operation(
         ])
     if body.stock:
         operation = StockOperation(
-            store_id=store.id, kind="RECEIPT" if body.kind == "RECEIPT" else "SYNC_SALE",
+            store_id=store.id,
+            kind={"RECEIPT": "RECEIPT", "SALE": "SYNC_SALE", "TRANSFER": "SYNC_TRANSFER"}[body.kind],
             actor_id=actor.id, reason=body.reference,
         )
         db.add(operation)
