@@ -114,6 +114,15 @@ def _check_operation(body: DeviceOperation, role: str) -> None:
             and any(line.quantity < 0 for line in body.stock)
             and all(quantity == 0 for quantity in net.values())
         )
+    elif body.kind == "ADJUSTMENT":
+        required = "STOCK_KEEPER"
+        valid = (
+            body.stock
+            and all(line.quantity != 0 for line in body.stock)
+            and not body.payments
+            and body.total_minor is None
+            and body.sale_id is None
+        )
     else:
         raise problem(422, "INVALID_STORE_OPERATION", "Cette opération ne peut pas être envoyée par un appareil.")
     if role not in {"OWNER", required}:
@@ -182,7 +191,7 @@ def submit_operation(
     if body.stock:
         operation = StockOperation(
             store_id=store.id,
-            kind={"RECEIPT": "RECEIPT", "SALE": "SYNC_SALE", "TRANSFER": "SYNC_TRANSFER"}[body.kind],
+            kind={"RECEIPT": "RECEIPT", "SALE": "SYNC_SALE", "TRANSFER": "SYNC_TRANSFER", "ADJUSTMENT": "ADJUSTMENT"}[body.kind],
             actor_id=actor.id, reason=body.reference,
         )
         db.add(operation)

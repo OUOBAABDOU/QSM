@@ -8,6 +8,7 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:qsm/data/app_database.dart';
 import 'package:qsm/data/cash_repository.dart';
+import 'package:qsm/data/inventory_repository.dart';
 import 'package:qsm/data/pos_repository.dart';
 import 'package:qsm/data/product_repository.dart';
 import 'package:qsm/data/purchase_repository.dart';
@@ -248,6 +249,35 @@ void main() {
         'quantity': '5.0'
       },
     ]);
+  });
+
+  test('Un ajustement de stock sur appareil associé rejoint le journal',
+      () async {
+    final db = await openDatabaseForTest();
+    final session = await _pairedOwner(db);
+    await StoreDeviceRepository(session)
+        .importStartingStock(_startingStock(session));
+    final product =
+        (await ProductRepository().list(barcode: 'TEST-PIECE')).single;
+    final inventory = InventoryRepository(session);
+    final reference = await inventory.adjustment(
+        product.id, _store, -3, 'Casse constatée', 'ajust-1');
+    expect(reference, startsWith('AJ-'));
+    expect(await StockRepository().balance(product.id, _store), 25);
+    final operation = (await db.query('qsm_outgoing_operations')).single;
+    expect(operation['kind'], 'ADJUSTMENT');
+    expect(operation['state'], 'PENDING');
+    final payload = jsonDecode(operation['payload'] as String) as Map;
+    expect(payload['reference'], reference);
+    expect(payload['stock'], [
+      {
+        'product_id': 'produit-serveur',
+        'location_id': 'emplacement-serveur',
+        'quantity': '-3.0'
+      },
+    ]);
+    expect(payload['payments'], isEmpty);
+    expect(payload.containsKey('total_minor'), isFalse);
   });
 
   test('Une base v22 vérifie ses soldes sans ajouter de mouvement', () async {

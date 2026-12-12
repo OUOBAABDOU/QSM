@@ -147,20 +147,53 @@ class StoreOperationQueue {
             .single;
     final from = await location(fromLocationId);
     final to = await location(toLocationId);
-    MobileRow line(MobileRow location, double delta) => {
-          'sku': product['sku'],
-          'location_code': location['code'],
-          'product_id': product['server_id'],
-          'location_id': location['server_id'],
-          'product_active': product['active'],
-          'location_active': location['active'],
-          'lot_id': null,
-          'serial_id': null,
-          'delta': delta,
-        };
     await queue._record(const Uuid().v4(), 'TRANSFER', reference, actorId,
-        movements: [line(from, -quantity), line(to, quantity)]);
+        movements: [
+          _stockLine(from, product, -quantity),
+          _stockLine(to, product, quantity),
+        ]);
   }
+
+  static Future<void> recordAdjustment(
+    Transaction txn, {
+    required List<({String productId, String locationId, double delta})> lines,
+    String? reference,
+    String? actorId,
+  }) async {
+    final queue = await _active(txn);
+    if (queue == null) return;
+    final movements = <_Row>[];
+    for (final line in lines) {
+      if (line.delta == 0) continue;
+      final product = (await txn.query('products',
+              columns: ['sku', 'server_id', 'active'],
+              where: 'id = ?',
+              whereArgs: [line.productId]))
+          .single;
+      final location = (await txn.query('stock_locations',
+              columns: ['code', 'server_id', 'active'],
+              where: 'id = ?',
+              whereArgs: [line.locationId]))
+          .single;
+      movements.add(_stockLine(location, product, line.delta));
+    }
+    if (movements.isEmpty) return;
+    await queue._record(const Uuid().v4(), 'ADJUSTMENT', reference, actorId,
+        movements: movements);
+  }
+
+  static _Row _stockLine(MobileRow location, MobileRow product, double delta) =>
+      {
+        'sku': product['sku'],
+        'location_code': location['code'],
+        'product_id': product['server_id'],
+        'location_id': location['server_id'],
+        'product_active': product['active'],
+        'location_active': location['active'],
+        'lot_id': null,
+        'serial_id': null,
+        'delta': delta,
+      };
 
   static Future<void> recordSale(Transaction txn, String id, String? actorId,
       {String? registerId}) async {
@@ -284,12 +317,14 @@ class StoreOperationQueue {
       'RECEIPT' => 'Réception',
       'SALE' => 'Vente',
       'TRANSFER' => 'Transfert',
+      'ADJUSTMENT' => 'Ajustement',
       _ => 'Encaissement',
     };
     final givenReference = reference?.trim() ?? '';
     final number = givenReference.isEmpty ? '$label $id' : givenReference;
-    final requiredRole =
-        kind == 'RECEIPT' || kind == 'TRANSFER' ? 'STOCK_KEEPER' : 'CASHIER';
+    final requiredRole = {'RECEIPT', 'TRANSFER', 'ADJUSTMENT'}.contains(kind)
+        ? 'STOCK_KEEPER'
+        : 'CASHIER';
     if (_link['role'] != 'OWNER' && _link['role'] != requiredRole) {
       reason ??=
           'Le compte serveur associé ne peut pas partager cette opération.';

@@ -7,6 +7,7 @@ import 'operation_transaction.dart';
 import 'security_repository.dart';
 import 'stock_ledger.dart';
 import 'stock_repository.dart';
+import 'store_operation_queue.dart';
 
 class InventoryRepository {
   InventoryRepository(this.session);
@@ -88,6 +89,8 @@ class InventoryRepository {
         final location = header['location_id'] as String;
         if (!cancel) {
           final lines = await _loadCountLines(txn, id);
+          final shared =
+              <({String productId, String locationId, double delta})>[];
           for (final line in lines) {
             final counted = line['counted_quantity'] as num?;
             if (counted == null)
@@ -108,7 +111,16 @@ class InventoryRepository {
               throw StateError('Un motif est obligatoire pour chaque écart.');
             await _adjust(txn, product, location, delta.toDouble(),
                 header['number'] as String, note);
+            shared.add((
+              productId: product,
+              locationId: location,
+              delta: delta.toDouble()
+            ));
           }
+          await StoreOperationQueue.recordAdjustment(txn,
+              lines: shared,
+              reference: header['number'] as String,
+              actorId: session.userId);
         }
         await txn.update(
             'stock_counts',
@@ -136,6 +148,12 @@ class InventoryRepository {
             final reference = 'AJ-${_uuid.v4()}';
             await _adjust(
                 txn, product, location, delta, reference, reason.trim());
+            await StoreOperationQueue.recordAdjustment(txn,
+                lines: [
+                  (productId: product, locationId: location, delta: delta)
+                ],
+                reference: reference,
+                actorId: session.userId);
             await session.audit(txn, 'STOCK_ADJUSTED', 'stock', reference,
                 details: {
                   'product': product,
@@ -155,7 +173,8 @@ class InventoryRepository {
           portion: StockPortion(delta),
           movement: 'ADJUSTMENT_IN',
           reference: reference,
-          note: reason);
+          note: reason,
+          storeShared: true);
     } else {
       await StockLedger.withdraw(txn,
           productId: product,
@@ -163,7 +182,8 @@ class InventoryRepository {
           quantity: -delta,
           movement: 'ADJUSTMENT_OUT',
           reference: reference,
-          note: reason);
+          note: reason,
+          storeShared: true);
     }
   }
 

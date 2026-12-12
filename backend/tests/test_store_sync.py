@@ -166,6 +166,49 @@ def test_transfer_between_locations_is_shared_once(pilot, shared_store):
     assert changes[-1]["operation"]["kind"] == "TRANSFER"
 
 
+def test_adjustment_moves_stock_and_is_shared_once(pilot, shared_store):
+    product, store_id, keeper, cashier = shared_store
+
+    def balance():
+        result = pilot.client.get(
+            f"{API}/stock", params={"location_id": pilot.location_id, "product_id": product}
+        )
+        assert result.status_code == 200, result.text
+        return Decimal(result.json()["on_hand_qty"])
+
+    adjustment = {
+        "store_id": store_id, "id": str(uuid4()), "kind": "ADJUSTMENT", "reference": "INV-001",
+        "stock": [_line(pilot, product, "-3")],
+    }
+    assert _submit(pilot, cashier, adjustment).status_code == 403
+    accepted = _submit(pilot, keeper, adjustment)
+    assert accepted.status_code == 200, accepted.text
+    assert _submit(pilot, keeper, adjustment).json() == accepted.json()
+
+    refill = {
+        **adjustment, "id": str(uuid4()), "reference": "INV-002",
+        "stock": [_line(pilot, product, "2")],
+    }
+    assert _submit(pilot, keeper, refill).status_code == 200
+
+    zero = _submit(pilot, keeper, {
+        **adjustment, "id": str(uuid4()),
+        "stock": [_line(pilot, product, "0")],
+    })
+    assert zero.status_code == 422
+    assert zero.json()["detail"]["code"] == "INVALID_STORE_OPERATION"
+
+    with_payment = _submit(pilot, keeper, {
+        **adjustment, "id": str(uuid4()), "payments": [_payment(100)],
+    })
+    assert with_payment.status_code == 422
+
+    assert balance() == Decimal(9)
+    changes = _changes(pilot, keeper, store_id)["changes"]
+    assert [change["operation"]["kind"] for change in changes] == ["ADJUSTMENT", "ADJUSTMENT"]
+    assert changes[0]["operation"]["reference"] == "INV-001"
+
+
 def test_later_payment_cannot_be_duplicated_or_exceed_the_sale(pilot, shared_store):
     product, store_id, _, cashier = shared_store
     sale = {

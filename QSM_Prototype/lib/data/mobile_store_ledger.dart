@@ -274,12 +274,14 @@ class MobileStoreLedger {
     final customer = kind == customerOperation;
     final creditPayment = kind == creditPaymentOperation;
     final creditSale = kind == 'SALE' && raw['credit'] != null;
-    final needed =
-        kind == 'RECEIPT' || kind == 'TRANSFER' ? 'STOCK_KEEPER' : 'CASHIER';
+    final needed = {'RECEIPT', 'TRANSFER', 'ADJUSTMENT'}.contains(kind)
+        ? 'STOCK_KEEPER'
+        : 'CASHIER';
     if (!purchase &&
         !customer &&
         !creditPayment &&
-        !{'RECEIPT', 'SALE', 'PAYMENT', 'TRANSFER'}.contains(kind)) {
+        !{'RECEIPT', 'SALE', 'PAYMENT', 'TRANSFER', 'ADJUSTMENT'}
+            .contains(kind)) {
       throw invalidMobileRequest;
     }
     if (purchase
@@ -324,6 +326,11 @@ class MobileStoreLedger {
                 total != null ||
                 saleId != null) ||
         kind == 'TRANSFER' &&
+            (stock.isEmpty ||
+                payments.isNotEmpty ||
+                total != null ||
+                saleId != null) ||
+        kind == 'ADJUSTMENT' &&
             (stock.isEmpty ||
                 payments.isNotEmpty ||
                 total != null ||
@@ -426,7 +433,9 @@ class MobileStoreLedger {
           ? delta >= 0
           : kind == 'TRANSFER'
               ? delta == 0
-              : delta <= 0) {
+              : kind == 'ADJUSTMENT'
+                  ? delta == 0
+                  : delta <= 0) {
         throw invalidMobileRequest;
       }
       final key = (product, location);
