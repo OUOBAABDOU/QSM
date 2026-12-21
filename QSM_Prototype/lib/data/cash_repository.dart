@@ -65,20 +65,19 @@ class CashRepository {
 
   Future<List<Map<String, Object?>>> receivableSales() async {
     final local = await _salesWithBalance(db);
-    final shared = await hasSharedCredit(db)
-        ? await db.rawQuery('''
+    final shared = await hasSharedCredit(db) ? await db.rawQuery('''
             SELECT b.id, b.reference AS document_number, b.customer_id, b.due_on,
               b.remaining_minor, c.name AS customer_name, 1 AS shared_credit
             FROM qsm_store_credit_balances b JOIN customers c ON c.id = b.customer_id
             ORDER BY b.issued_at DESC
-          ''')
-        : const <Map<String, Object?>>[];
+          ''') : const <Map<String, Object?>>[];
     final creditIds = shared.map((row) => row['id']).toSet();
     return [
       for (final row in shared)
         if ((row['remaining_minor'] as int) > 0) row,
       for (final row in local)
-        if (!creditIds.contains(row['id']) && (row['remaining_minor'] as int) > 0)
+        if (!creditIds.contains(row['id']) &&
+            (row['remaining_minor'] as int) > 0)
           row,
     ];
   }
@@ -109,6 +108,7 @@ class CashRepository {
           ELSE 0 END) FROM cash_transactions t WHERE t.sale_id = d.id), 0) AS paid_minor
       FROM sales_documents d
       WHERE d.document_type = 'SALE' AND d.status = 'VALIDATED'
+        AND d.origin != 'STORE'
         AND (? IS NULL OR d.id = ?)
       ORDER BY d.document_date DESC
     ''', [saleId, saleId]);
@@ -241,10 +241,21 @@ class CashRepository {
 
           return operationKey == null
               ? submit()
-              : once(txn, 'credit.payment', operationKey, [
-                  saleId, input.sessionId, input.amountMinor, input.paymentMethod,
-                  input.reference, input.note, input.customerId,
-                ], actor.userId, submit);
+              : once(
+                  txn,
+                  'credit.payment',
+                  operationKey,
+                  [
+                    saleId,
+                    input.sessionId,
+                    input.amountMinor,
+                    input.paymentMethod,
+                    input.reference,
+                    input.note,
+                    input.customerId,
+                  ],
+                  actor.userId,
+                  submit);
         }
         final sales = await _salesWithBalance(txn, saleId: saleId);
         if (sales.isEmpty) throw StateError('Sélectionner une vente validée.');
@@ -278,30 +289,37 @@ class CashRepository {
         if (!partOfPosSale) {
           await StoreOperationQueue.recordPayment(
               txn, id, input, actor?.userId ?? createdBy);
-          await actor?.audit(txn, 'CASH_PAYMENT_RECORDED', 'cash_transaction',
-              id, details: {
-            'cash_session_id': input.sessionId,
-            'payment_method': input.paymentMethod,
-            'amount_minor': input.amountMinor,
-            'sale_id': input.saleId,
-            'reference': input.reference,
-          });
+          await actor?.audit(
+              txn, 'CASH_PAYMENT_RECORDED', 'cash_transaction', id,
+              details: {
+                'cash_session_id': input.sessionId,
+                'payment_method': input.paymentMethod,
+                'amount_minor': input.amountMinor,
+                'sale_id': input.saleId,
+                'reference': input.reference,
+              });
         }
         return id;
       }
 
       if (partOfPosSale || operationKey == null) return post();
-      return once(txn, 'cash.payment', operationKey, [
-        input.sessionId,
-        input.cashRegisterId,
-        input.saleId,
-        customerId,
-        input.paymentMethod,
-        input.amountMinor,
-        input.reference,
-        input.note,
-        remainingAmount,
-      ], actor?.userId, post);
+      return once(
+          txn,
+          'cash.payment',
+          operationKey,
+          [
+            input.sessionId,
+            input.cashRegisterId,
+            input.saleId,
+            customerId,
+            input.paymentMethod,
+            input.amountMinor,
+            input.reference,
+            input.note,
+            remainingAmount,
+          ],
+          actor?.userId,
+          post);
     });
   }
 

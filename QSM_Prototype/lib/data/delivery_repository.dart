@@ -2,6 +2,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/delivery_line_input.dart';
+import 'store_operation_queue.dart';
 
 class DeliveryRepository {
   DeliveryRepository(this.db, {Uuid? uuid}) : _uuid = uuid ?? const Uuid();
@@ -176,6 +177,7 @@ class DeliveryRepository {
         'event_by': createdBy,
         'event_at': now,
       });
+      await StoreOperationQueue.recordDelivery(txn, deliveryId, createdBy);
     });
 
     return deliveryId;
@@ -263,6 +265,7 @@ class DeliveryRepository {
         'event_by': eventBy,
         'event_at': now,
       });
+      await StoreOperationQueue.recordDelivery(txn, deliveryId, eventBy);
     });
   }
 

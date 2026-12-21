@@ -7,6 +7,7 @@ import '../core/format/qsm_money_formatter.dart';
 import '../core/network/qsm_api_client.dart';
 import '../data/online_sales_repository.dart';
 import '../widgets/barcode_scan_button.dart';
+import '../widgets/password_field.dart';
 import '../widgets/workflow_widgets.dart';
 import 'online_stock_screen.dart';
 
@@ -396,12 +397,11 @@ class _OnlineSaleScreenState extends State<OnlineSaleScreen> {
                   textInputAction: TextInputAction.next,
                 ),
                 const SizedBox(height: 12),
-                TextField(
+                QsmPasswordField(
                   controller: _password,
                   enabled: !_busy,
-                  obscureText: true,
-                  decoration: const InputDecoration(labelText: 'Mot de passe'),
-                  onSubmitted: (_) => _signIn(),
+                  labelText: 'Mot de passe',
+                  onFieldSubmitted: (_) => _signIn(),
                 ),
                 const SizedBox(height: 16),
                 FilledButton(

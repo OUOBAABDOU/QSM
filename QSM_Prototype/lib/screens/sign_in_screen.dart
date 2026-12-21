@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../data/security_repository.dart';
+import '../widgets/password_field.dart';
 import '../widgets/save_dialog.dart';
 
 class SignInScreen extends StatefulWidget {
@@ -133,27 +134,20 @@ class _SignInScreenState extends State<SignInScreen> {
                                   enabled: !_waiting,
                                   decoration: const InputDecoration(
                                       labelText: 'Nom du propriétaire')),
-                            TextFormField(
+                            QsmPasswordField(
                                 controller: _password,
                                 validator: requiredText,
-                                obscureText: true,
-                                autocorrect: false,
-                                enableSuggestions: false,
                                 enabled: !_waiting,
-                                decoration: const InputDecoration(
-                                    labelText: 'Mot de passe'),
+                                labelText: 'Mot de passe',
                                 onFieldSubmitted: (_) => _submit(setup)),
                             if (setup)
-                              TextFormField(
-                                  obscureText: true,
-                                  autocorrect: false,
-                                  enableSuggestions: false,
+                              QsmPasswordField(
+                                  validator: (value) =>
+                                      value != _password.text
+                                          ? 'Les mots de passe doivent correspondre'
+                                          : requiredText(value),
                                   enabled: !_waiting,
-                                  decoration: const InputDecoration(
-                                      labelText: 'Confirmer le mot de passe'),
-                                  validator: (value) => value != _password.text
-                                      ? 'Les mots de passe doivent correspondre'
-                                      : requiredText(value)),
+                                  labelText: 'Confirmer le mot de passe'),
                             if (_error != null)
                               Text(_error!,
                                   style: TextStyle(

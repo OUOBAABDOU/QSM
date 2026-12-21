@@ -11,6 +11,12 @@ import '../imports/import_file.dart';
 import '../imports/import_model.dart';
 import '../imports/import_repository.dart';
 
+// Isolate.run requires a closure whose context only holds sendable values.
+// Keeping it at top level avoids capturing the widget State.
+Future<ImportWorkbook> _parseImportWorkbook(
+        String name, Uint8List bytes) =>
+    Isolate.run(() => readImportWorkbook(name, bytes));
+
 class ImportScreen extends StatefulWidget {
   const ImportScreen({super.key, required this.session});
 
@@ -61,7 +67,8 @@ class _ImportScreenState extends State<ImportScreen> {
     });
     try {
       await action();
-    } catch (error) {
+    } catch (error, stackTrace) {
+      debugPrint('Import error (${_kind.name}): $error\n$stackTrace');
       if (mounted) {
         setState(() => _error = switch (error) {
               FormatException(:final message) => message,
@@ -91,8 +98,7 @@ class _ImportScreenState extends State<ImportScreen> {
         final name = file.name;
         try {
           final bytes = await file.xFile.readAsBytes();
-          final workbook =
-              await Isolate.run(() => readImportWorkbook(name, bytes));
+          final workbook = await _parseImportWorkbook(name, bytes);
           if (!mounted) return;
           setState(() {
             _workbook = workbook;

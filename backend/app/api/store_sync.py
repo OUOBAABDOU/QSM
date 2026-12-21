@@ -1,6 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query
@@ -37,12 +37,14 @@ class SharedPayment(RequestBody):
 
 class SharedOperation(RequestBody):
     id: UUID
-    kind: Literal["RECEIPT", "SALE", "PAYMENT", "ADJUSTMENT", "TRANSFER"]
+    kind: Literal["RECEIPT", "SALE", "PAYMENT", "ADJUSTMENT", "TRANSFER", "DELIVERY"]
     reference: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
     stock: list[SharedMovement] = Field(default_factory=list, max_length=500)
     payments: list[SharedPayment] = Field(default_factory=list, max_length=50)
     total_minor: MinorAmount | None = None
     sale_id: UUID | None = None
+    document: dict[str, Any] | None = None
+    delivery: dict[str, Any] | None = None
 
 
 class OfflineSale(RequestBody):
@@ -70,7 +72,14 @@ class StoreChanges(BaseModel):
 def _view(event: OutboxEvent, *, show_payments: bool = True) -> StoreChange:
     operation = event.payload["operation"]
     if not show_payments:
-        operation = {**operation, "payments": [], "total_minor": None, "sale_id": None}
+        operation = {
+            **operation,
+            "payments": [],
+            "total_minor": None,
+            "sale_id": None,
+            "document": None,
+            "delivery": None,
+        }
         if operation["kind"] == "PAYMENT":
             operation["reference"] = "Encaissement"
     return StoreChange(
@@ -123,12 +132,24 @@ def _check_operation(body: DeviceOperation, role: str) -> None:
             and body.total_minor is None
             and body.sale_id is None
         )
+    elif body.kind == "DELIVERY":
+        required = "CASHIER"
+        valid = (
+            not body.stock
+            and not body.payments
+            and body.total_minor is None
+            and body.sale_id is None
+            and body.delivery is not None
+        )
     else:
         raise problem(422, "INVALID_STORE_OPERATION", "Cette opération ne peut pas être envoyée par un appareil.")
     if role not in {"OWNER", required}:
         raise problem(403, "STORE_OPERATION_DENIED", "Le compte associé ne peut pas publier cette opération.")
     if (
-        not valid or (body.offline_sale is not None and body.kind != "SALE")
+        not valid
+        or (body.offline_sale is not None and body.kind != "SALE")
+        or (body.document is not None and body.kind != "SALE")
+        or (body.delivery is not None and body.kind != "DELIVERY")
         or len({payment.id for payment in body.payments}) != len(body.payments)
     ):
         raise problem(422, "INVALID_STORE_OPERATION", "Les mouvements ou les règlements de cette opération sont invalides.")

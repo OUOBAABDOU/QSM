@@ -209,16 +209,15 @@ void main() {
       () async {
     final db = await openDatabaseForTest();
     final session = await _pairedOwner(db);
-    await StoreDeviceRepository(session).importStartingStock(_startingStock(
-        session,
-        extraLocations: [
-          {
-            'id': 'emplacement-depot',
-            'code': 'DEP-01',
-            'name': 'Dépôt principal',
-            'location_type': 'WAREHOUSE',
-          },
-        ]));
+    await StoreDeviceRepository(session)
+        .importStartingStock(_startingStock(session, extraLocations: [
+      {
+        'id': 'emplacement-depot',
+        'code': 'DEP-01',
+        'name': 'Dépôt principal',
+        'location_type': 'WAREHOUSE',
+      },
+    ]));
     final product =
         (await ProductRepository().list(barcode: 'TEST-PIECE')).single;
     await StockRepository().transfer(
@@ -429,7 +428,7 @@ void main() {
     expect(await db.query('qsm_starting_stock'), isEmpty);
   });
 
-  for (final version in [1, 2, 18, 19, 20, 21, 26]) {
+  for (final version in [1, 2, 18, 19, 20, 21, 26, 29]) {
     test('Migration additive depuis la base v$version', () async {
       final db = await openDatabaseForTest(version: version);
       final productId = await _addProduct('QSM-MIG', 'Produit à conserver');
@@ -473,8 +472,8 @@ void main() {
           version >= 2 ? 11 : 0);
       expect(await upgraded.query('sale_stock_reservations'), isEmpty);
       if (oldCustomer != null) {
-        final customers = await upgraded.query('customers',
-            where: 'id = ?', whereArgs: [oldCustomer]);
+        final customers = await upgraded
+            .query('customers', where: 'id = ?', whereArgs: [oldCustomer]);
         expect(customers.single, containsPair('credit_limit_minor', 12345));
       }
       if (oldSale != null) {

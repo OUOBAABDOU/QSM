@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/format/qsm_money_formatter.dart';
 import '../data/money.dart';
 import '../data/store_sync_repository.dart';
+import 'password_field.dart';
 import 'save_dialog.dart';
 import 'workflow_widgets.dart';
 
@@ -102,11 +103,8 @@ class StoreSyncPanel extends StatelessWidget {
   }
 }
 
-Widget storeServerPassword(ValueChanged<String> save) => TextFormField(
-      decoration: const InputDecoration(labelText: 'Mot de passe du serveur'),
-      obscureText: true,
-      autocorrect: false,
-      enableSuggestions: false,
+Widget storeServerPassword(ValueChanged<String> save) => QsmPasswordField(
+      labelText: 'Mot de passe du serveur',
       validator: requiredText,
       onSaved: (value) => save(value!),
     );

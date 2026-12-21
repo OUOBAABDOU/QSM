@@ -180,7 +180,8 @@ class SecurityMigration {
         'sales.read',
         'customers.manage',
         'sales.credit',
-        'cash.manage'
+        'cash.manage',
+        'deliveries.manage'
       ],
       'STOCK_KEEPER': [
         'dashboard.read',

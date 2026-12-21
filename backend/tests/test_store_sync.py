@@ -209,6 +209,103 @@ def test_adjustment_moves_stock_and_is_shared_once(pilot, shared_store):
     assert changes[0]["operation"]["reference"] == "INV-001"
 
 
+def test_delivery_and_sale_document_are_shared_once(pilot, shared_store):
+    product, store_id, keeper, cashier = shared_store
+    document = {
+        "id": str(uuid4()),
+        "document_number": "VTE-LIV-001",
+        "document_type": "SALE",
+        "status": "VALIDATED",
+        "sale_channel": "RETAIL",
+        "payment_mode": "CASH",
+        "customer_id": None,
+        "location_id": pilot.location_id,
+        "document_date": "2026-12-16T10:00:00+00:00",
+        "valid_until": None,
+        "subtotal_minor": 550_000,
+        "discount_total_minor": 0,
+        "tax_total_minor": 0,
+        "grand_total_minor": 550_000,
+        "notes": None,
+        "created_by": "Caissier",
+        "validated_at": "2026-12-16T10:00:00+00:00",
+        "credit_due_on": None,
+        "created_at": "2026-12-16T09:59:00+00:00",
+        "updated_at": "2026-12-16T10:00:00+00:00",
+        "lines": [
+            {
+                "id": str(uuid4()),
+                "product_id": product,
+                "quantity": 1,
+                "unit_price_minor": 550_000,
+                "discount_rate": 0,
+                "tax_rate": 0,
+                "line_subtotal_minor": 550_000,
+                "line_discount_minor": 0,
+                "line_tax_minor": 0,
+                "line_total_minor": 550_000,
+                "entered_unit": None,
+                "entered_quantity": None,
+                "entered_unit_price_minor": None,
+                "stock_factor": 1,
+            }
+        ],
+    }
+    sale = {
+        "store_id": store_id, "id": document["id"], "kind": "SALE", "reference": "VTE-LIV-001",
+        "stock": [_line(pilot, product, "-1")], "total_minor": 550_000,
+        "payments": [_payment(550_000)], "document": document,
+    }
+    assert _submit(pilot, keeper, sale).status_code == 403
+    accepted = _submit(pilot, cashier, sale)
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["operation"]["document"]["id"] == document["id"]
+
+    sale_line = document["lines"][0]["id"]
+    delivery = {
+        "store_id": store_id, "id": str(uuid4()), "kind": "DELIVERY", "reference": "LIV-001",
+        "delivery": {
+            "id": str(uuid4()),
+            "delivery_number": "LIV-001",
+            "sale_document_id": document["id"],
+            "sale_document": document,
+            "partner": None,
+            "status": "IN_TRANSIT",
+            "recipient_name": "Client test",
+            "recipient_phone": None,
+            "delivery_address": "Marché central",
+            "planned_at": None,
+            "dispatched_at": "2026-12-16T11:00:00+00:00",
+            "delivered_at": None,
+            "received_by": None,
+            "failure_reason": None,
+            "notes": None,
+            "created_by": "Caissier",
+            "created_at": "2026-12-16T10:30:00+00:00",
+            "updated_at": "2026-12-16T11:00:00+00:00",
+            "lines": [{"id": str(uuid4()), "sale_line_id": sale_line, "quantity": 1}],
+            "events": [
+                {"id": str(uuid4()), "old_status": None, "new_status": "PREPARING",
+                 "event_note": "Créée", "event_by": "Caissier", "event_at": "2026-12-16T10:30:00+00:00"},
+                {"id": str(uuid4()), "old_status": "PREPARING", "new_status": "IN_TRANSIT",
+                 "event_note": None, "event_by": "Caissier", "event_at": "2026-12-16T11:00:00+00:00"},
+            ],
+        },
+    }
+    assert _submit(pilot, keeper, delivery).status_code == 403
+    with_stock = _submit(pilot, cashier, {**delivery, "id": str(uuid4()), "stock": [_line(pilot, product, "-1")]})
+    assert with_stock.status_code == 422
+    accepted_delivery = _submit(pilot, cashier, delivery)
+    assert accepted_delivery.status_code == 200, accepted_delivery.text
+    assert _submit(pilot, cashier, delivery).json() == accepted_delivery.json()
+
+    changes = _changes(pilot, cashier, store_id)["changes"]
+    assert [change["operation"]["kind"] for change in changes] == ["SALE", "DELIVERY"]
+    keeper_feed = _changes(pilot, keeper, store_id)["changes"]
+    assert keeper_feed[-1]["operation"]["delivery"] is None
+    assert keeper_feed[-1]["operation"]["document"] is None
+
+
 def test_later_payment_cannot_be_duplicated_or_exceed_the_sale(pilot, shared_store):
     product, store_id, _, cashier = shared_store
     sale = {

@@ -32,6 +32,7 @@ class ContactsRepository {
       'Vente ' || d.document_number, CAST(ROUND(d.grand_total * 100) AS INTEGER), 0, 0
     FROM sales_documents d JOIN customers c ON c.id = d.customer_id
     WHERE d.document_type = 'SALE' AND d.status = 'VALIDATED'
+    AND d.origin != 'STORE'
     ${shared ? 'AND NOT EXISTS (SELECT 1 FROM qsm_store_credits b WHERE b.id = d.id)' : ''}
     UNION ALL
     SELECT t.id, c.party_id, 'CUSTOMER', t.created_at,
@@ -153,8 +154,8 @@ class ContactsRepository {
 
   Future<int?> customerLimit(String party) async {
     await _checkRead(party);
-    final row = (await _db.query('customers',
-            where: 'party_id = ?', whereArgs: [party]))
+    final row = (await _db
+            .query('customers', where: 'party_id = ?', whereArgs: [party]))
         .singleOrNull;
     if (row == null) return null;
     return row['credit_limit_minor'] as int? ??

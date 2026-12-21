@@ -10,6 +10,7 @@ import 'shared_credit_ledger.dart';
 import 'shared_credit_migration.dart';
 import 'shared_customers.dart';
 import 'shared_purchase_operations.dart';
+import 'shared_store_documents.dart';
 
 typedef _StockKey = (String, String);
 
@@ -254,6 +255,8 @@ class MobileStoreLedger {
       operation['payments'] = <Object>[];
       operation.remove('total_minor');
       operation.remove('sale_id');
+      operation.remove('document');
+      operation.remove('delivery');
       if (operation['kind'] == 'PAYMENT') {
         operation['reference'] = 'Encaissement';
       }
@@ -280,7 +283,7 @@ class MobileStoreLedger {
     if (!purchase &&
         !customer &&
         !creditPayment &&
-        !{'RECEIPT', 'SALE', 'PAYMENT', 'TRANSFER', 'ADJUSTMENT'}
+        !{'RECEIPT', 'SALE', 'PAYMENT', 'TRANSFER', 'ADJUSTMENT', 'DELIVERY'}
             .contains(kind)) {
       throw invalidMobileRequest;
     }
@@ -335,6 +338,14 @@ class MobileStoreLedger {
                 payments.isNotEmpty ||
                 total != null ||
                 saleId != null) ||
+        kind == 'DELIVERY' &&
+            (stock.isNotEmpty ||
+                payments.isNotEmpty ||
+                total != null ||
+                saleId != null ||
+                raw['delivery'] == null) ||
+        kind != 'SALE' && raw['document'] != null ||
+        kind != 'DELIVERY' && raw['delivery'] != null ||
         kind == 'SALE' &&
             (stock.isEmpty ||
                 total is! int ||
@@ -392,15 +403,14 @@ class MobileStoreLedger {
     }
     MobileRow? credit, creditReceipt;
     if (creditSale) {
-      credit = await SharedCreditLedger.prepareSale(
-          txn, id, reference, mobileObject(raw['credit']), (total as int) - paid,
-          actor);
+      credit = await SharedCreditLedger.prepareSale(txn, id, reference,
+          mobileObject(raw['credit']), (total as int) - paid, actor);
     }
     if (creditPayment) {
       final payment = payments.single;
       if (payment['id'] != id) throw invalidMobileRequest;
-      creditReceipt = await SharedCreditLedger.preparePayment(txn, id,
-          mobileText(raw, 'credit_id', 64), payment, reference);
+      creditReceipt = await SharedCreditLedger.preparePayment(
+          txn, id, mobileText(raw, 'credit_id', 64), payment, reference);
     }
     if (customer) {
       await SharedCustomers.accept(
@@ -477,6 +487,22 @@ class MobileStoreLedger {
           {'product_id': product, 'location_id': location, 'micros': remaining},
           conflictAlgorithm: ConflictAlgorithm.replace);
     }
+    if (kind == 'SALE' && raw['document'] != null) {
+      try {
+        await SharedStoreDocuments.applySaleDocument(txn, raw['document'],
+            actor: actor.name);
+      } on StateError {
+        throw invalidMobileRequest;
+      }
+    }
+    if (kind == 'DELIVERY') {
+      try {
+        await SharedStoreDocuments.applyDelivery(txn, raw['delivery'],
+            actor: actor.name);
+      } on StateError {
+        throw invalidMobileRequest;
+      }
+    }
     final operation = {
       'id': id,
       'kind': kind,
@@ -489,6 +515,8 @@ class MobileStoreLedger {
         'sale_id': creditReceipt['credit_id']
       else if (saleId != null)
         'sale_id': saleId,
+      if (raw['document'] != null) 'document': raw['document'],
+      if (raw['delivery'] != null) 'delivery': raw['delivery'],
     };
     final event = <String, Object?>{
       'id': id,

@@ -32,13 +32,15 @@ Future<void> createStoreOutgoingOperations(DatabaseExecutor db,
     {bool purchases = false,
     bool customers = false,
     bool transfers = false,
-    bool adjustments = false}) async {
+    bool adjustments = false,
+    bool deliveries = false}) async {
   final kinds = [
     "'RECEIPT','SALE','PAYMENT'",
     if (purchases) "'PURCHASE_ORDER','PURCHASE_RECEIPT'",
     if (customers) "'CUSTOMER','CREDIT_PAYMENT'",
     if (transfers) "'TRANSFER'",
     if (adjustments) "'ADJUSTMENT'",
+    if (deliveries) "'DELIVERY'",
   ].join(',');
   await db.execute('''
     CREATE TABLE qsm_outgoing_operations (
@@ -67,7 +69,8 @@ Future<void> createStoreOutgoingOperations(DatabaseExecutor db,
 Future<void> expandStoreOutgoingOperations(DatabaseExecutor db,
     {bool customers = false,
     bool transfers = false,
-    bool adjustments = false}) async {
+    bool adjustments = false,
+    bool deliveries = false}) async {
   await db.execute('''
     ALTER TABLE qsm_outgoing_operations RENAME TO qsm_outgoing_operations_old
   ''');
@@ -76,7 +79,8 @@ Future<void> expandStoreOutgoingOperations(DatabaseExecutor db,
       purchases: true,
       customers: customers,
       transfers: transfers,
-      adjustments: adjustments);
+      adjustments: adjustments,
+      deliveries: deliveries);
   const columns = '''
     rowid, id, store_id, server_login, kind, reference, actor_user_id, payload,
     created_at, state, server_position, review_reason, evidence
@@ -94,3 +98,19 @@ Future<void> migrateStoreTransfers(DatabaseExecutor db) =>
 Future<void> migrateStoreAdjustments(DatabaseExecutor db) =>
     expandStoreOutgoingOperations(db,
         customers: true, transfers: true, adjustments: true);
+
+Future<void> migrateStoreDeliveries(DatabaseExecutor db) async {
+  await expandStoreOutgoingOperations(db,
+      customers: true, transfers: true, adjustments: true, deliveries: true);
+  await db.execute('''
+    ALTER TABLE sales_documents ADD COLUMN origin TEXT NOT NULL DEFAULT 'LOCAL'
+    CHECK(origin IN ('LOCAL','STORE'))
+  ''');
+  await db.insert(
+      'qsm_role_permissions',
+      {
+        'role_id': 'CASHIER',
+        'permission_code': 'deliveries.manage',
+      },
+      conflictAlgorithm: ConflictAlgorithm.ignore);
+}

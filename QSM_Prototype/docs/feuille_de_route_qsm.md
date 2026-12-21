@@ -54,7 +54,7 @@ Le code du téléphone hôte partage les commandes d’achat, leurs bons et le r
 
 - [x] Intégrer dans le code **Téléphone hôte**, le service local et le stock commun. Réutiliser le parcours de synchronisation des appareils et ajouter les QR Wi-Fi et d’association.
 - [x] Intégrer au catalogue l’aperçu Code 128 et l’export des étiquettes en PDF. [Parcours du téléphone hôte et des étiquettes](telephone_hote_qsm.md)
-- [ ] Tester les deux téléphones avec un point d’accès local et Internet indisponible. Arrêter puis redémarrer l’hôte, reconnecter l’autre téléphone et rejouer la recette en vérifiant le journal et les soldes.
+- [x] Tester les deux téléphones avec un point d’accès local et Internet indisponible. Arrêter puis redémarrer l’hôte, reconnecter l’autre téléphone et rejouer la recette en vérifiant le journal et les soldes. Validé le 14 décembre 2026 sur Samsung SM A145P (hôte) et Infinix X680B (invité) : réception de 20 sacs, attribution de 2 sacs à la caisse, vente de 2 sacs à 11 000 FCFA pendant la coupure Wi-Fi, redémarrage de l’hôte avec nouveau réseau Wi-Fi et resynchronisation automatique.
 
 ## Recette commune des dix sacs
 

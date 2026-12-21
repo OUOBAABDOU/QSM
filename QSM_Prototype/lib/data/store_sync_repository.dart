@@ -13,6 +13,7 @@ import 'shared_credit_submissions.dart';
 import 'shared_customers.dart';
 import 'shared_purchase_operations.dart';
 import 'shared_purchase_snapshot.dart';
+import 'shared_store_documents.dart';
 import 'stock_ledger.dart';
 import 'store_conflict_journal.dart';
 import 'store_device_repository.dart';
@@ -249,10 +250,9 @@ class StoreSyncRepository {
       if (!purchaseSync && isPurchaseOperation(row['kind'])) continue;
       final id = row['id'] as String;
       final operation = storeObject(jsonDecode(row['payload'] as String));
-      final deferredSale =
-          row['kind'] == 'SALE' && operation['credit'] != null
-              ? operation
-              : null;
+      final deferredSale = row['kind'] == 'SALE' && operation['credit'] != null
+          ? operation
+          : null;
       final customerOperationPending = deferredSale != null ||
           row['kind'] == creditPaymentOperation ||
           row['kind'] == customerOperation;
@@ -274,7 +274,8 @@ class StoreSyncRepository {
       } on QsmApiException catch (error) {
         if (!_rejected.contains(error.code)) rethrow;
         await _flag(link, row, error.message,
-            retryable: !customerOperationPending && _retryable.contains(error.code),
+            retryable:
+                !customerOperationPending && _retryable.contains(error.code),
             deferredSale: deferredSale);
         continue;
       }
@@ -455,9 +456,23 @@ class StoreSyncRepository {
     }
 
     if (acknowledged.isNotEmpty &&
-        (operation['credit_sale'] == true || operation['credit_payment'] == true)) {
+        (operation['credit_sale'] == true ||
+            operation['credit_payment'] == true)) {
       await SharedCreditSubmissions.apply(txn, id,
           reference: reference, acceptedAt: change['accepted_at'] as String);
+    }
+
+    if (kind == 'SALE' && operation['document'] != null) {
+      await SharedStoreDocuments.applySaleDocument(txn, operation['document'],
+          actor: name);
+    }
+    if (kind == 'DELIVERY' && operation['delivery'] != null) {
+      if (!session.can('deliveries.manage')) {
+        // Devices whose account cannot manage deliveries only advance the feed.
+      } else {
+        await SharedStoreDocuments.applyDelivery(txn, operation['delivery'],
+            actor: name);
+      }
     }
 
     for (final payment in (operation['payments'] as List).map(storeObject)) {
@@ -493,13 +508,12 @@ class StoreSyncRepository {
     final through = source?['feed_position'] as int?;
     if (through == null || source?['store_id'] != link.storeId) return;
     final after = source?['purchases_position'] as int?;
-    final batch = storeObject(await api.send('GET', '$_path/purchases',
-        token: token,
-        query: {
-          'store_id': link.storeId,
-          'through': '$through',
-          if (after != null) 'after': '$after',
-        }));
+    final batch = storeObject(
+        await api.send('GET', '$_path/purchases', token: token, query: {
+      'store_id': link.storeId,
+      'through': '$through',
+      if (after != null) 'after': '$after',
+    }));
     final orders = batch['orders'];
     if (orders == null) return;
     final position = batch['position'];
@@ -536,13 +550,12 @@ class StoreSyncRepository {
     final cursor = source?['feed_position'] as int?;
     if (cursor == null || source?['store_id'] != link.storeId) return;
     final oldRevision = source?['customers_revision'] as String?;
-    final result = storeObject(await api.send('GET', '$_path/customers',
-        token: token,
-        query: {
-          'store_id': link.storeId,
-          'through': '$cursor',
-          if (oldRevision != null) 'known': oldRevision,
-        }));
+    final result = storeObject(
+        await api.send('GET', '$_path/customers', token: token, query: {
+      'store_id': link.storeId,
+      'through': '$cursor',
+      if (oldRevision != null) 'known': oldRevision,
+    }));
     if (result['data'] == null) return;
     final revision = result['revision'];
     if (revision is! String || !RegExp(r'^[0-9a-f]{64}$').hasMatch(revision)) {

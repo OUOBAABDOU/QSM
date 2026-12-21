@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../data/local_backup_repository.dart';
+import '../widgets/password_field.dart';
 import '../widgets/save_dialog.dart';
 import '../widgets/workflow_widgets.dart';
 
@@ -127,11 +128,8 @@ class LocalBackupScreen extends StatelessWidget {
   }
 
   Widget _password(String label, {required ValueChanged<String> onSave}) =>
-      TextFormField(
-        obscureText: true,
-        enableSuggestions: false,
-        autocorrect: false,
-        decoration: InputDecoration(labelText: label),
+      QsmPasswordField(
+        labelText: label,
         validator: requiredText,
         onSaved: (value) => onSave(value ?? ''),
       );

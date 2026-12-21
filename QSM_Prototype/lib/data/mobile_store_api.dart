@@ -236,8 +236,10 @@ class MobileStoreApi {
                   'SALE' => 'sales.create',
                   'PAYMENT' || creditPaymentOperation => 'cash.manage',
                   customerOperation => 'customers.manage',
-                  purchaseOrderOperation || purchaseReceiptOperation =>
+                  purchaseOrderOperation ||
+                  purchaseReceiptOperation =>
                     'purchases.manage',
+                  'DELIVERY' => 'deliveries.manage',
                   _ => 'stock.adjust',
                 });
             return MobileStoreLedger.accept(txn, device, actor, body);

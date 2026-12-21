@@ -10,6 +10,7 @@ import '../data/store_offline_migration.dart';
 import '../imports/import_model.dart';
 import '../imports/import_repository.dart';
 import '../models/commercial_document.dart';
+import '../widgets/password_field.dart';
 import '../widgets/save_dialog.dart';
 import '../widgets/workflow_widgets.dart';
 import 'import_screen.dart';
@@ -198,13 +199,9 @@ class AdminScreen extends StatelessWidget {
                 required: true),
             workflowSelect('Rôle', roles, (value) => role = value!,
                 initial: role),
-            TextFormField(
-                obscureText: true,
-                autocorrect: false,
-                enableSuggestions: false,
+            QsmPasswordField(
                 validator: requiredText,
-                decoration:
-                    const InputDecoration(labelText: 'Mot de passe du compte'),
+                labelText: 'Mot de passe du compte',
                 onSaved: (value) => password = value!),
           ],
           () => _security.createEmployee(session,

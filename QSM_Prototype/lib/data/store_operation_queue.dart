@@ -9,6 +9,7 @@ import 'mobile_store_scope.dart';
 import 'money.dart';
 import 'operation_transaction.dart';
 import 'shared_credit_ledger.dart';
+import 'shared_store_documents.dart';
 import 'store_offline_stock.dart';
 
 typedef _Row = Map<String, Object?>;
@@ -90,9 +91,9 @@ class StoreOperationQueue {
   static Future<void> recordCustomer(
       Transaction txn, MobileRow operation, String actorId) async {
     final queue = await _active(txn);
-    if (queue == null ||
-        !{'OWNER', 'CASHIER'}.contains(queue._link['role'])) {
-      throw StateError('Associe cet appareil à un compte autorisé aux clients.');
+    if (queue == null || !{'OWNER', 'CASHIER'}.contains(queue._link['role'])) {
+      throw StateError(
+          'Associe cet appareil à un compte autorisé aux clients.');
     }
     await queue._recordDocument(operation, actorId);
   }
@@ -147,11 +148,11 @@ class StoreOperationQueue {
             .single;
     final from = await location(fromLocationId);
     final to = await location(toLocationId);
-    await queue._record(const Uuid().v4(), 'TRANSFER', reference, actorId,
-        movements: [
-          _stockLine(from, product, -quantity),
-          _stockLine(to, product, quantity),
-        ]);
+    await queue
+        ._record(const Uuid().v4(), 'TRANSFER', reference, actorId, movements: [
+      _stockLine(from, product, -quantity),
+      _stockLine(to, product, quantity),
+    ]);
   }
 
   static Future<void> recordAdjustment(
@@ -214,11 +215,16 @@ class StoreOperationQueue {
       SELECT id, payment_method AS method, amount_minor FROM cash_transactions
       WHERE sale_id = ? AND transaction_type = 'payment' ORDER BY rowid
     ''', [id]);
+    final document = await SharedStoreDocuments.saleDocumentSnapshot(txn, id);
+    if (document == null) {
+      throw StateError('Le document de vente ne peut pas être partagé.');
+    }
     await queue._record(id, 'SALE', sale['document_number'] as String, actorId,
         movements: movements,
         payments: payments,
         registerId: registerId,
-        total: amountInMinorUnits(sale['grand_total'] as num));
+        total: amountInMinorUnits(sale['grand_total'] as num),
+        extra: {'document': document});
   }
 
   static Future<void> recordCreditSale(
@@ -241,12 +247,103 @@ class StoreOperationQueue {
       JOIN stock_locations l ON l.id = d.location_id
       WHERE d.id = ? ORDER BY sl.rowid
     ''', [id]);
+    final document = await SharedStoreDocuments.saleDocumentSnapshot(txn, id);
+    if (document == null) {
+      throw StateError('Le document de vente ne peut pas être partagé.');
+    }
     await queue._record(id, 'SALE', sale['document_number'] as String, actorId,
         credit: credit,
         movements: movements,
         payments: payments,
         registerId: registerId,
-        total: amountInMinorUnits(sale['grand_total'] as num));
+        total: amountInMinorUnits(sale['grand_total'] as num),
+        extra: {'document': document});
+  }
+
+  static Future<void> recordDelivery(
+      Transaction txn, String deliveryId, String? actorId) async {
+    final queue = await _active(txn);
+    if (queue == null) return;
+    final delivery = (await txn.query('deliveries',
+            where: 'id = ?', whereArgs: [deliveryId], limit: 1))
+        .singleOrNull;
+    if (delivery == null) return;
+    final saleDocument = await SharedStoreDocuments.saleDocumentSnapshot(
+        txn, delivery['sale_document_id'] as String);
+    if (saleDocument == null) {
+      throw StateError(
+          'La vente de cette livraison ne peut pas être partagée.');
+    }
+    final partner = delivery['partner_id'] == null
+        ? null
+        : (await txn.query('delivery_partners',
+                where: 'id = ?', whereArgs: [delivery['partner_id']], limit: 1))
+            .singleOrNull;
+    final lines = await txn.query('delivery_lines',
+        where: 'delivery_id = ?', whereArgs: [deliveryId], orderBy: 'rowid');
+    final events = await txn.query('delivery_events',
+        where: 'delivery_id = ?',
+        whereArgs: [deliveryId],
+        orderBy: 'event_at, rowid');
+    final operationId = const Uuid().v4();
+    await queue._record(operationId, 'DELIVERY',
+        delivery['delivery_number'] as String?, actorId,
+        extra: {
+          'delivery': {
+            'id': deliveryId,
+            'delivery_number': delivery['delivery_number'],
+            'sale_document_id': delivery['sale_document_id'],
+            'sale_document': saleDocument,
+            'partner': partner == null
+                ? null
+                : {
+                    for (final key in const [
+                      'id',
+                      'partner_type',
+                      'name',
+                      'phone',
+                      'vehicle_info',
+                      'company_name',
+                      'notes',
+                      'created_at',
+                      'updated_at',
+                    ])
+                      key: partner[key],
+                  },
+            'status': delivery['status'],
+            'recipient_name': delivery['recipient_name'],
+            'recipient_phone': delivery['recipient_phone'],
+            'delivery_address': delivery['delivery_address'],
+            'planned_at': delivery['planned_at'],
+            'dispatched_at': delivery['dispatched_at'],
+            'delivered_at': delivery['delivered_at'],
+            'received_by': delivery['received_by'],
+            'failure_reason': delivery['failure_reason'],
+            'notes': delivery['notes'],
+            'created_by': delivery['created_by'],
+            'created_at': delivery['created_at'],
+            'updated_at': delivery['updated_at'],
+            'lines': [
+              for (final line in lines)
+                {
+                  'id': line['id'],
+                  'sale_line_id': line['sale_line_id'],
+                  'quantity': line['quantity'],
+                }
+            ],
+            'events': [
+              for (final event in events)
+                {
+                  'id': event['id'],
+                  'old_status': event['old_status'],
+                  'new_status': event['new_status'],
+                  'event_note': event['event_note'],
+                  'event_by': event['event_by'],
+                  'event_at': event['event_at'],
+                }
+            ],
+          }
+        });
   }
 
   static Future<void> recordCreditPayment(
@@ -312,12 +409,14 @@ class StoreOperationQueue {
     String? reason,
     MobileRow? credit,
     String? creditId,
+    Map<String, Object?> extra = const {},
   }) async {
     final label = switch (kind) {
       'RECEIPT' => 'Réception',
       'SALE' => 'Vente',
       'TRANSFER' => 'Transfert',
       'ADJUSTMENT' => 'Ajustement',
+      'DELIVERY' => 'Livraison',
       _ => 'Encaissement',
     };
     final givenReference = reference?.trim() ?? '';
@@ -332,7 +431,7 @@ class StoreOperationQueue {
     if (number.runes.length > 240 ||
         movements.length > 500 ||
         payments.length > 50 ||
-        (!{'PAYMENT', creditPaymentOperation}.contains(kind) &&
+        (!{'PAYMENT', creditPaymentOperation, 'DELIVERY'}.contains(kind) &&
             movements.isEmpty) ||
         (total != null && total > _maxMinor) ||
         payments.any((p) => (p['amount_minor'] as int) > _maxMinor)) {
@@ -410,6 +509,7 @@ class StoreOperationQueue {
         if (credit != null) 'credit': credit,
         if (creditId != null) 'credit_id': creditId,
         if (offlineSale != null) 'offline_sale': offlineSale,
+        ...extra,
       }),
     });
   }
