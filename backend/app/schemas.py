@@ -32,6 +32,7 @@ class AccessToken(BaseModel):
     access_token: str
     token_type: Literal["bearer"] = "bearer"
     expires_at: datetime
+    login: str
     display_name: str
     role: str
 

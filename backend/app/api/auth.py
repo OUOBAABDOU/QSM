@@ -6,12 +6,14 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pwdlib import PasswordHash
+from pydantic import StringConstraints
 from sqlalchemy import delete, select
 
 from app.db import Db
 from app.errors import problem
-from app.models import AuthSession, User
-from app.schemas import AccessToken, LoginInput
+from app.models import AuthSession, DevicePairingCode, User
+from app.schemas import AccessToken, LoginInput, RequestBody
+from app.services.events import audit
 
 
 router = APIRouter(prefix="/auth", tags=["Identification"])
@@ -89,6 +91,51 @@ def login(body: LoginInput, db: Db) -> AccessToken:
     return AccessToken(
         access_token=token,
         expires_at=expires,
+        login=user.login,
+        display_name=user.display_name,
+        role=user.role,
+    )
+
+
+class PairingInput(RequestBody):
+    code: Annotated[
+        str,
+        StringConstraints(pattern=r"^[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{4}$"),
+    ]
+
+
+@router.post("/pairing", response_model=AccessToken)
+def pairing_login(body: PairingInput, db: Db) -> AccessToken:
+    digest = sha256(body.code.replace("-", "").upper().encode("ascii")).hexdigest()
+    grant = db.scalar(
+        select(DevicePairingCode)
+        .where(DevicePairingCode.digest == digest)
+        .with_for_update()
+    )
+    now = datetime.now(timezone.utc)
+    if (
+        grant is None
+        or grant.expires_at <= now
+        or grant.claimed_at is not None
+        or grant.device_id is not None
+    ):
+        raise problem(404, "PAIRING_CODE_NOT_FOUND", "Ce code d’association est invalide ou a expiré.")
+    grant.claimed_at = now
+    user = db.get(User, grant.user_id)
+    if user is None or not user.active:
+        raise problem(404, "PAIRING_CODE_NOT_FOUND", "Ce code d’association est invalide ou a expiré.")
+    expires = now + timedelta(hours=8)
+    token = token_urlsafe(32)
+    db.execute(
+        delete(AuthSession).where(AuthSession.user_id == user.id, AuthSession.expires_at <= now)
+    )
+    db.add(AuthSession(token_hash=token_hash(token), user_id=user.id, expires_at=expires))
+    audit(db, user, "auth.pairing_login", user.id)
+    db.commit()
+    return AccessToken(
+        access_token=token,
+        expires_at=expires,
+        login=user.login,
         display_name=user.display_name,
         role=user.role,
     )

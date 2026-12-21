@@ -5,6 +5,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../core/format/qsm_money_formatter.dart';
 import '../core/network/qsm_api_client.dart';
+import '../core/network/server_invitation.dart';
 import '../data/online_sales_repository.dart';
 import '../widgets/barcode_scan_button.dart';
 import '../widgets/password_field.dart';
@@ -161,6 +162,36 @@ class _OnlineSaleScreenState extends State<OnlineSaleScreen> {
       }
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _join() async {
+    if (_busy) return;
+    try {
+      final scan = await BarcodeScanButton.scan(context);
+      if (scan == null || !mounted) return;
+      final invitation = ServerJoinInvitation.parse(scan);
+      final current = _repository;
+      if (current == null || current.api.baseUri.origin != invitation.address) {
+        final previous = current;
+        _useServer(QsmApiClient(invitation.address));
+        previous?.close();
+      }
+      await _run((repository) async {
+        final operator = await repository.signInPairing(invitation.code);
+        if (!mounted) return;
+        setState(() => _operator = operator);
+        if (repository.canSell) await _load(repository);
+      });
+    } on FormatException {
+      if (mounted) {
+        setState(
+          () =>
+              _error = 'Scanne un QR d’invitation affiché par le serveur QSM.',
+        );
+      }
+    } on QsmApiException {
+      // _run affiche déjà le message du serveur.
     }
   }
 
@@ -408,6 +439,12 @@ class _OnlineSaleScreenState extends State<OnlineSaleScreen> {
                   onPressed: _busy || _repository == null ? null : _signIn,
                   child: const Text('Se connecter'),
                 ),
+                if (BarcodeScanButton.isSupported)
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _join,
+                    icon: const Icon(Icons.qr_code_scanner),
+                    label: const Text('Rejoindre par QR'),
+                  ),
               ] else ...[
                 Text(_operator!, style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 12),

@@ -214,15 +214,18 @@ void main() {
           'BR-TEST');
 
       final purchases = PurchaseRepository(db);
-      final supplier =
-          await purchases.createSupplier(code: 'FOUR-TEST', name: 'Fournisseur');
+      final supplier = await purchases.createSupplier(
+          code: 'FOUR-TEST', name: 'Fournisseur');
       final order = await purchases.createPurchaseOrder(
         orderNumber: 'ACH-TEST',
         supplierId: supplier,
-        lines: [PurchaseLineInput(productId: product.id, quantity: 4, unitCost: 1)],
+        lines: [
+          PurchaseLineInput(productId: product.id, quantity: 4, unitCost: 1)
+        ],
         actor: owner,
       );
-      final orderLine = (await purchases.orderDetails(order)).single['id'] as String;
+      final orderLine =
+          (await purchases.orderDetails(order)).single['id'] as String;
       await purchases.receivePurchase(
         purchaseOrderId: order,
         receiptNumber: 'BR-ACH-TEST',
@@ -232,8 +235,10 @@ void main() {
       );
       expect((await purchases.purchaseOrders()).single['status'],
           'PARTIALLY_RECEIVED');
-      expect((await purchases.orderDetails(order)).single['quantity_received'], 2);
-      expect(await MobileStoreLedger.stockAt(db, product.id, location), 2000000);
+      expect(
+          (await purchases.orderDetails(order)).single['quantity_received'], 2);
+      expect(
+          await MobileStoreLedger.stockAt(db, product.id, location), 2000000);
       await api.dispatch('POST', '/offline-stock/grants',
           token: ownerAccess,
           key: 'grant-credit',
@@ -307,17 +312,15 @@ void main() {
             {'id': surplus, 'method': 'cash', 'amount_minor': 250001},
           ],
         }),
-        throwsA(isA<MobileStoreError>().having(
-            (error) => error.code, 'code', 'CREDIT_PAYMENT_EXCESS')),
+        throwsA(isA<MobileStoreError>()
+            .having((error) => error.code, 'code', 'CREDIT_PAYMENT_EXCESS')),
       );
       expect(await ContactsRepository.outstanding(db, 'CUSTOMER'), 250000);
-      final customerSnapshot = mobileObject(await api.dispatch(
-          'GET', '/devices/$peer/customers',
-          token: access,
-          query: {
-            'store_id': store as String,
-            'through': '${await MobileStoreLedger.position(db)}',
-          }));
+      final customerSnapshot = mobileObject(await api
+          .dispatch('GET', '/devices/$peer/customers', token: access, query: {
+        'store_id': store as String,
+        'through': '${await MobileStoreLedger.position(db)}',
+      }));
       final records = mobileObject(customerSnapshot['data']);
       expect((records['credits'] as List).single['due_on'], '2027-01-30');
       expect((records['payments'] as List).single['amount_minor'], 200000);
@@ -331,19 +334,16 @@ void main() {
           MobileStoreAccess.invite(
               txn, await MobileStoreAccess.owner(txn, owner), 'keeper'));
       final keeperPeer = const Uuid().v4();
-      await api.dispatch('POST', '/devices/associate',
-          token: keeperAccess,
-          body: {
-            'device_id': keeperPeer,
-            'name': 'Tablette magasin',
-            'code': keeperInvitation['code'],
-            'expected_store_id': store,
-          });
+      await api
+          .dispatch('POST', '/devices/associate', token: keeperAccess, body: {
+        'device_id': keeperPeer,
+        'name': 'Tablette magasin',
+        'code': keeperInvitation['code'],
+        'expected_store_id': store,
+      });
       final keeperSync = mobileObject(await api.dispatch(
-              'POST', '/devices/$keeperPeer/sync-access',
-              token: keeperAccess,
-              body: {'store_id': store}))['token']
-          as String;
+          'POST', '/devices/$keeperPeer/sync-access',
+          token: keeperAccess, body: {'store_id': store}))['token'] as String;
 
       final warehouse = 'location_warehouse_main';
       final transfer = <String, Object?>{
@@ -381,20 +381,18 @@ void main() {
                   },
                 ],
               }),
-          throwsA(isA<MobileStoreError>().having(
-              (error) => error.code, 'code', 'INVALID_REQUEST')));
+          throwsA(isA<MobileStoreError>()
+              .having((error) => error.code, 'code', 'INVALID_REQUEST')));
       final transferred = await api.dispatch(
           'POST', '/devices/$keeperPeer/operations',
-          token: keeperSync,
-          body: {'store_id': store, ...transfer});
+          token: keeperSync, body: {'store_id': store, ...transfer});
       expect(
           await api.dispatch('POST', '/devices/$keeperPeer/operations',
-              token: keeperSync,
-              body: {'store_id': store, ...transfer}),
+              token: keeperSync, body: {'store_id': store, ...transfer}),
           transferred);
       expect(await MobileStoreLedger.stockAt(db, product.id, location), 0);
-      expect(await MobileStoreLedger.stockAt(db, product.id, warehouse),
-          1000000);
+      expect(
+          await MobileStoreLedger.stockAt(db, product.id, warehouse), 1000000);
 
       final cash = CashRepository(db);
       final cashSession = await cash.openSession(
@@ -408,11 +406,99 @@ void main() {
       );
       final receipt = await cash.recordPayment(balance,
           actor: owner, operationKey: 'credit-settlement-test');
-      expect(await cash.recordPayment(balance,
-          actor: owner, operationKey: 'credit-settlement-test'), receipt);
+      expect(
+          await cash.recordPayment(balance,
+              actor: owner, operationKey: 'credit-settlement-test'),
+          receipt);
       expect(await cash.expectedCashBalance(cashSession), 250000);
       expect(await ContactsRepository.outstanding(db, 'CUSTOMER'), 0);
       expect(await cash.receivableSales(), isEmpty);
+    } finally {
+      if (app.isOpen) await app.db.close();
+      PathProviderPlatform.instance = original;
+      final base = await Directory.systemTemp.resolveSymbolicLinks();
+      final testDirectory = await directory.resolveSymbolicLinks();
+      if (path.isWithin(base, testDirectory)) {
+        await directory.delete(recursive: true);
+      }
+    }
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('La connexion par QR attend la validation du propriétaire', () async {
+    final original = PathProviderPlatform.instance;
+    final directory = Directory.systemTemp.createTempSync('qsm-join-test-');
+    PathProviderPlatform.instance = _Paths(directory.path);
+    final app = AppDatabase.instance;
+    try {
+      await app.initialize();
+      final db = app.db;
+      final security = SecurityRepository(db);
+      const password = 'Mot-de-passe-test-QSM';
+      await security.createOwner(
+          username: 'owner', displayName: 'Propriétaire', password: password);
+      final owner =
+          (await security.login('owner', password, platform: 'test'))!;
+      await security.createEmployee(owner,
+          username: 'cashier',
+          displayName: 'Caissier',
+          password: password,
+          role: 'CASHIER');
+      await MobileStoreAccess.configure(owner,
+          name: 'Magasin test',
+          address: 'https://127.0.0.1:8647',
+          fingerprint: List.filled(64, 'a').join());
+      final api = MobileStoreApi(db);
+      final invitation = await db.transaction((txn) async =>
+          MobileStoreAccess.invite(
+              txn, await MobileStoreAccess.owner(txn, owner), 'cashier'));
+      final pairBody = {
+        'login': 'cashier',
+        'code': invitation['code'],
+        'device_id': 'device-join-1',
+        'device': 'Caisse 2',
+      };
+
+      final pending = mobileObject(await api.dispatch('POST', '/auth/pair',
+          address: '192.168.43.9', body: pairBody));
+      expect(pending, {'pending': true});
+      expect(
+          mobileObject(await api.dispatch('POST', '/auth/pair',
+              address: '192.168.43.9', body: pairBody)),
+          {'pending': true});
+
+      final requests = await MobileStoreAccess.joinRequests(owner);
+      expect(requests, hasLength(1));
+      expect(requests.single['device_name'], 'Caisse 2');
+      expect(requests.single['username'], 'cashier');
+
+      await MobileStoreAccess.approveJoin(
+          owner, requests.single['id'] as String);
+      expect(await MobileStoreAccess.joinRequests(owner), isEmpty);
+      final approved = mobileObject(await api.dispatch('POST', '/auth/pair',
+          address: '192.168.43.9', body: pairBody));
+      expect(approved['access_token'], isA<String>());
+      expect(approved['expires_at'], isA<String>());
+
+      final deniedInvite = await db.transaction((txn) async =>
+          MobileStoreAccess.invite(
+              txn, await MobileStoreAccess.owner(txn, owner), 'cashier'));
+      final deniedBody = {
+        'login': 'cashier',
+        'code': deniedInvite['code'],
+        'device_id': 'device-join-2',
+        'device': 'Caisse 3',
+      };
+      await api.dispatch('POST', '/auth/pair',
+          address: '192.168.43.10', body: deniedBody);
+      final deniedRequests = await MobileStoreAccess.joinRequests(owner);
+      expect(deniedRequests, hasLength(1));
+      await MobileStoreAccess.denyJoin(
+          owner, deniedRequests.single['id'] as String);
+      await expectLater(
+          api.dispatch('POST', '/auth/pair',
+              address: '192.168.43.10', body: deniedBody),
+          throwsA(isA<MobileStoreError>().having(
+              (error) => error.code, 'code', 'PAIRING_CODE_NOT_FOUND')));
     } finally {
       if (app.isOpen) await app.db.close();
       PathProviderPlatform.instance = original;

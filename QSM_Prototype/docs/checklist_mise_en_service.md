@@ -9,8 +9,9 @@ de route dans [feuille_de_route_qsm.md](feuille_de_route_qsm.md).
 - [ ] Installer Python 3.11+ et PostgreSQL (ou utiliser `backend/compose.yaml`).
 - [ ] Créer la base et l’utilisateur dédié, noter `DATABASE_URL`.
 - [ ] `py -3.11 -m venv .venv` puis `pip install -e ".[test]"` dans `backend/`.
-- [ ] `alembic upgrade head` — vérifier que la migration `0006` (transferts,
-      ajustements) est bien appliquée.
+- [ ] `alembic upgrade head` — vérifier que les migrations `0006` (transferts,
+      ajustements) et `0007` (codes d’association à usage unique) sont bien
+      appliquées.
 - [ ] `python -m app.seed proprietaire` puis créer les comptes serveur
       **magasinier** et **caissier**.
 - [ ] Démarrer `uvicorn app.main:app` et vérifier `/health` (ou la route
@@ -32,6 +33,14 @@ de route dans [feuille_de_route_qsm.md](feuille_de_route_qsm.md).
       téléphone hôte avec l’adresse et l’empreinte du serveur.
 - [ ] Associer chaque téléphone via **Administration → Appareils du magasin**
       (QR/code d’invitation), un compte serveur par appareil.
+- [ ] Ouverture sans compte (téléphone hôte) : sur l’écran de connexion,
+      **« Rejoindre un magasin par QR »** scanne l’invitation affichée par
+      **Téléphone hôte → Inviter un appareil**. L’appareil s’associe, crée sa
+      session et reprend le stock de départ automatiquement.
+- [ ] Pilote serveur : **Appareils du magasin → Générer un code** affiche un
+      QR `qsm://serveur` ; sur l’écran de vente connecté, **« Rejoindre par
+      QR »** ouvre la session du compte sans mot de passe (code à usage
+      unique, 15 min).
 - [ ] Publier les caisses (**Stocks → Appareils → caisses**) puis attribuer le
       stock hors ligne (**attributions**) à chaque caisse avant la première
       vente hors ligne.

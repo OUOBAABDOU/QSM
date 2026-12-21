@@ -100,3 +100,21 @@ Future<void> migrateMobileStore(DatabaseExecutor db) async {
     )
   ''');
 }
+
+Future<void> migrateMobileJoinRequests(DatabaseExecutor db) async {
+  await db.execute('''
+    CREATE TABLE qsm_mobile_join_requests (
+      id TEXT PRIMARY KEY,
+      digest TEXT NOT NULL,
+      user_id TEXT NOT NULL REFERENCES qsm_users(id),
+      device_id TEXT NOT NULL,
+      device_name TEXT NOT NULL,
+      token TEXT,
+      token_expires_at TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  ''');
+  await db.execute(
+      'CREATE INDEX qsm_mobile_join_requests_digest ON qsm_mobile_join_requests(digest)');
+}

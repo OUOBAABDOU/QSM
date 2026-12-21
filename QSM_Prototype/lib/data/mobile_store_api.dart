@@ -139,7 +139,8 @@ class MobileStoreApi {
       if (await MobileStoreAccess.profile(db) == null) throw _busy;
       return {'status': 'ok'};
     }
-    if (method == 'POST' && endpoint == '/auth/login') {
+    if (method == 'POST' &&
+        (endpoint == '/auth/login' || endpoint == '/auth/pair')) {
       if (await MobileStoreAccess.profile(db) == null) throw _busy;
       final now = DateTime.now();
       _logins.removeWhere((_, window) =>
@@ -152,6 +153,9 @@ class MobileStoreApi {
       }
       _logins[address] =
           (start: previous?.start ?? now, count: (previous?.count ?? 0) + 1);
+      if (endpoint == '/auth/pair') {
+        return db.transaction((txn) => MobileStoreAccess.pair(txn, body));
+      }
       return MobileStoreAccess.login(SecurityRepository(db), body);
     }
     if (token == null) throw MobileStoreAccess.unauthenticated;

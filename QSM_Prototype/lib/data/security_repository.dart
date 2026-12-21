@@ -135,6 +135,40 @@ class SecurityRepository {
     return id;
   }
 
+  Future<String> installDeviceId(String platform) =>
+      db.transaction((txn) => _device(txn, platform));
+
+  Future<QsmSession> provisionStoreDevice({
+    required String username,
+    required String displayName,
+    required String role,
+    required String password,
+    required String platform,
+  }) async {
+    if (role != 'CASHIER' && role != 'STOCK_KEEPER') {
+      throw ArgumentError(
+          'Seuls les comptes caissier et magasinier rejoignent un appareil.');
+    }
+    final hash = await _passwordHash(password);
+    await db.transaction((txn) async {
+      if ((await txn.query('qsm_users',
+              columns: ['id'],
+              where: 'username = ? COLLATE NOCASE',
+              whereArgs: [username.trim()]))
+          .isNotEmpty) {
+        throw StateError('Un compte local utilise déjà cet identifiant.');
+      }
+      final id = await _createAccount(txn, username, displayName, hash, role);
+      await appendAudit(txn,
+          action: 'STORE_DEVICE_PROVISIONED', entity: 'user', id: id);
+    });
+    final session = await login(username, password, platform: platform);
+    if (session == null) {
+      throw StateError('La session de l’appareil n’a pas pu être ouverte.');
+    }
+    return session;
+  }
+
   Future<void> createEmployee(
     QsmSession actor, {
     required String username,

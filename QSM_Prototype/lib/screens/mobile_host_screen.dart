@@ -19,14 +19,16 @@ class MobileHostScreen extends StatelessWidget {
     final service = MobileStoreHost.instance;
     return ValueListenableBuilder(
       valueListenable: service.state,
-      builder: (context, host, _) => WorkflowPage<({MobileRow? profile})>(
+      builder: (context, host, _) =>
+          WorkflowPage<({MobileRow? profile, List<MobileRow> joins})>(
         key: ValueKey(host?.address),
         title: 'Téléphone hôte',
         load: () async {
           await session.repository.db
               .transaction((txn) => MobileStoreAccess.owner(txn, session));
           return (
-            profile: await MobileStoreAccess.profile(session.repository.db)
+            profile: await MobileStoreAccess.profile(session.repository.db),
+            joins: await MobileStoreAccess.joinRequests(session),
           );
         },
         content: (context, data, reload) => workflowList([
@@ -53,6 +55,36 @@ class MobileHostScreen extends StatelessWidget {
             SelectableText(host.address),
             const Text(
                 'Le propriétaire peut inviter chaque appareil avec son compte.'),
+          ],
+          if (data.joins.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text('Connexions à valider',
+                style: Theme.of(context).textTheme.titleMedium),
+            for (final join in data.joins)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.phonelink_lock_outlined),
+                title: Text(join['device_name'] as String),
+                subtitle: Text(
+                    'Compte · ${join['username']} (${join['display_name']})'),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Valider la connexion',
+                      icon: const Icon(Icons.check_circle_outline),
+                      onPressed: () =>
+                          _decide(context, reload, join, approve: true),
+                    ),
+                    IconButton(
+                      tooltip: 'Refuser la connexion',
+                      icon: const Icon(Icons.cancel_outlined),
+                      onPressed: () =>
+                          _decide(context, reload, join, approve: false),
+                    ),
+                  ],
+                ),
+              ),
           ],
         ]),
       ),
@@ -126,8 +158,23 @@ class MobileHostScreen extends StatelessWidget {
         Text('Compte · ${issued.invitation.login}'),
         const Text('Code valable 15 minutes pour un appareil.'),
         const Text(
-            'Sur l’autre téléphone, ouvre Appareils du magasin et touche Scanner une invitation.'),
+            'Sur l’autre téléphone, ouvre QSM et touche « Rejoindre un magasin par QR » à l’écran de connexion.'),
       ]);
+    } catch (error) {
+      if (context.mounted) workflowError(context, error);
+    }
+  }
+
+  Future<void> _decide(
+      BuildContext context, VoidCallback reload, MobileRow join,
+      {required bool approve}) async {
+    try {
+      if (approve) {
+        await MobileStoreAccess.approveJoin(session, join['id'] as String);
+      } else {
+        await MobileStoreAccess.denyJoin(session, join['id'] as String);
+      }
+      reload();
     } catch (error) {
       if (context.mounted) workflowError(context, error);
     }

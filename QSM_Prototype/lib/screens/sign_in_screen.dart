@@ -2,9 +2,14 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../core/network/mobile_store_invitation.dart';
+import '../data/mobile_store_protocol.dart';
 import '../data/security_repository.dart';
+import '../data/store_join.dart';
+import '../widgets/barcode_scan_button.dart';
 import '../widgets/password_field.dart';
 import '../widgets/save_dialog.dart';
+import '../widgets/workflow_widgets.dart';
 
 class SignInScreen extends StatefulWidget {
   const SignInScreen(
@@ -65,6 +70,66 @@ class _SignInScreenState extends State<SignInScreen> {
             : failure is ArgumentError
                 ? failure.message.toString()
                 : 'La connexion n’a pas abouti.';
+      });
+    }
+  }
+
+  Future<void> _join() async {
+    if (_waiting) return;
+    try {
+      final scan = await BarcodeScanButton.scan(context);
+      if (scan == null || !mounted) return;
+      final invitation = MobileStoreInvitation.parse(scan);
+      var name = '';
+      final accepted = await workflowForm(
+          context,
+          'Rejoindre le magasin',
+          [
+            Text(invitation.address),
+            Text('Compte · ${invitation.login}'),
+            workflowText('Nom de cet appareil', (value) => name = value,
+                required: true),
+          ],
+          () async {},
+          submitLabel: 'Rejoindre');
+      if (!accepted || !mounted) return;
+      setState(() {
+        _waiting = true;
+        _error = null;
+      });
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => const AlertDialog(
+          content: Row(
+            children: [
+              CircularProgressIndicator(),
+              SizedBox(width: 16),
+              Expanded(
+                child: Text('En attente de validation par le propriétaire…'),
+              ),
+            ],
+          ),
+        ),
+      );
+      final QsmSession session;
+      try {
+        session = await joinStoreByInvitation(invitation,
+            deviceName: name, platform: Platform.operatingSystem);
+      } finally {
+        if (mounted) Navigator.of(context).pop();
+      }
+      if (!mounted) return;
+      widget.onLogin(session);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _waiting = false;
+        _error = error is StateError
+            ? error.message
+            : error is MobileStoreError
+                ? error.message
+                : 'La connexion au magasin n’a pas abouti.';
       });
     }
   }
@@ -142,10 +207,9 @@ class _SignInScreenState extends State<SignInScreen> {
                                 onFieldSubmitted: (_) => _submit(setup)),
                             if (setup)
                               QsmPasswordField(
-                                  validator: (value) =>
-                                      value != _password.text
-                                          ? 'Les mots de passe doivent correspondre'
-                                          : requiredText(value),
+                                  validator: (value) => value != _password.text
+                                      ? 'Les mots de passe doivent correspondre'
+                                      : requiredText(value),
                                   enabled: !_waiting,
                                   labelText: 'Confirmer le mot de passe'),
                             if (_error != null)
@@ -159,6 +223,12 @@ class _SignInScreenState extends State<SignInScreen> {
                                 child: Text(setup
                                     ? 'Créer mon compte'
                                     : 'Se connecter')),
+                            if (BarcodeScanButton.isSupported)
+                              OutlinedButton.icon(
+                                  onPressed: _waiting ? null : _join,
+                                  icon: const Icon(Icons.qr_code_scanner),
+                                  label: const Text(
+                                      'Rejoindre un magasin par QR')),
                           ],
                         )),
                   ))),

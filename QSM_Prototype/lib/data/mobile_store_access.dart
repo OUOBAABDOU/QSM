@@ -123,7 +123,9 @@ class MobileStoreAccess {
       Transaction txn, QsmSession session, MobileRow operation) async {
     final host = await profile(txn);
     final actor = await _user(txn, id: session.userId, allowManager: true);
-    if (host == null || host['device_id'] != session.deviceId || actor == null) {
+    if (host == null ||
+        host['device_id'] != session.deviceId ||
+        actor == null) {
       throw StateError('Vérifie l’identité du magasin et le compte QSM.');
     }
     await MobileStoreLedger.verifyProjection(txn, host);
@@ -172,6 +174,127 @@ class MobileStoreAccess {
           AND r.role_id IN ('CASHIER', 'STOCK_KEEPER') ORDER BY u.username
         ''');
         return [for (final row in accounts) row['username'] as String];
+      });
+
+  static const _pairingNotFound = MobileStoreError(
+      404,
+      'PAIRING_CODE_NOT_FOUND',
+      'Ce code d’association est invalide ou a expiré.');
+
+  static Future<MobileRow> pair(Transaction txn, MobileRow body) async {
+    final login = mobileText(body, 'login', 120);
+    final code = mobileText(body, 'code', 100);
+    final device = body['device'];
+    final deviceName = device is String && device.trim().isNotEmpty
+        ? mobileText(body, 'device', 100)
+        : 'Appareil';
+    final peer = body['device_id'];
+    final deviceId = peer is String && peer.isNotEmpty
+        ? mobileText(body, 'device_id', 64)
+        : '';
+    final actor = await _user(txn, login: login);
+    final digest = sha256Text(code);
+    final invitation = actor == null
+        ? null
+        : (await txn.query('qsm_mobile_invitations',
+                where: 'digest = ? AND user_id = ? AND expires_at > ?',
+                whereArgs: [digest, actor.id, utcNow()]))
+            .singleOrNull;
+    if (actor == null || invitation == null) throw _pairingNotFound;
+    final requests = await txn.query('qsm_mobile_join_requests',
+        where: 'digest = ? AND user_id = ? AND device_id = ?',
+        whereArgs: [digest, actor.id, deviceId]);
+    final request = requests.singleOrNull;
+    if (request != null) {
+      final token = request['token'] as String?;
+      final tokenExpiry = request['token_expires_at'] as String?;
+      if (token != null &&
+          tokenExpiry != null &&
+          DateTime.parse(tokenExpiry).isAfter(DateTime.now())) {
+        return {'access_token': token, 'expires_at': tokenExpiry};
+      }
+      if (token == null &&
+          DateTime.parse(request['expires_at'] as String)
+              .isAfter(DateTime.now())) {
+        return {'pending': true};
+      }
+      throw _pairingNotFound;
+    }
+    final now = DateTime.now().toUtc();
+    await txn.insert('qsm_mobile_join_requests', {
+      'id': const Uuid().v4(),
+      'digest': digest,
+      'user_id': actor.id,
+      'device_id': deviceId,
+      'device_name': deviceName,
+      'expires_at': invitation['expires_at'],
+      'created_at': now.toIso8601String(),
+    });
+    await appendAudit(txn,
+        action: 'MOBILE_JOIN_REQUESTED',
+        entity: 'user',
+        id: actor.id,
+        details: {'device': deviceName});
+    return {'pending': true};
+  }
+
+  static Future<List<MobileRow>> joinRequests(QsmSession session) =>
+      session.repository.db.transaction((txn) async {
+        await owner(txn, session);
+        return txn.rawQuery('''
+          SELECT r.id, r.device_id, r.device_name, r.created_at, u.username, u.display_name
+          FROM qsm_mobile_join_requests r JOIN qsm_users u ON u.id = r.user_id
+          WHERE r.token IS NULL AND r.expires_at > ?
+          ORDER BY r.created_at
+        ''', [utcNow()]);
+      });
+
+  static Future<void> approveJoin(QsmSession session, String requestId) =>
+      session.repository.db.transaction((txn) async {
+        await owner(txn, session);
+        final request = (await txn.query('qsm_mobile_join_requests',
+                where: 'id = ? AND token IS NULL AND expires_at > ?',
+                whereArgs: [requestId, utcNow()]))
+            .singleOrNull;
+        if (request == null) {
+          throw StateError('Cette demande a expiré ou est déjà traitée.');
+        }
+        final actor = await _user(txn, id: request['user_id'] as String);
+        if (actor == null) {
+          throw StateError('Le compte de cette demande est introuvable.');
+        }
+        final result = await token(txn, actor);
+        await txn.update(
+            'qsm_mobile_join_requests',
+            {
+              'token': result['token'],
+              'token_expires_at': result['expires_at'],
+            },
+            where: 'id = ?',
+            whereArgs: [requestId]);
+        await appendAudit(txn,
+            action: 'MOBILE_JOIN_APPROVED',
+            entity: 'device_join',
+            id: requestId,
+            actorId: session.userId,
+            details: {'login': actor.login});
+      });
+
+  static Future<void> denyJoin(QsmSession session, String requestId) =>
+      session.repository.db.transaction((txn) async {
+        await owner(txn, session);
+        final updated = await txn.update(
+            'qsm_mobile_join_requests', {'expires_at': utcNow()},
+            where: 'id = ? AND token IS NULL AND expires_at > ?',
+            whereArgs: [requestId, utcNow()]);
+        if (updated != 1) {
+          throw StateError('Cette demande a expiré ou est déjà traitée.');
+        }
+        await appendAudit(txn,
+            action: 'MOBILE_JOIN_DENIED',
+            entity: 'device_join',
+            id: requestId,
+            actorId: session.userId);
       });
 
   static Future<MobileRow> login(

@@ -84,6 +84,28 @@ def test_two_accounts_start_from_the_same_stock_after_pairing(pilot):
     }
 
 
+def test_pairing_code_opens_a_session_without_password(pilot):
+    grant = pilot.client.post(f"{API}/devices/pairing-codes", json={"login": "proprietaire"})
+    assert grant.status_code == 201
+    code = grant.json()["code"]
+
+    session = pilot.client.post(f"{API}/auth/pairing", json={"code": code})
+    assert session.status_code == 200
+    assert session.json()["role"] == "OWNER"
+    assert session.json()["display_name"] == "Propriétaire test"
+
+    paired = pilot.client.post(
+        f"{API}/devices/associate",
+        headers={"Authorization": f"Bearer {session.json()['access_token']}"},
+        json={"device_id": str(uuid4()), "name": "Caisse QR", "code": code},
+    )
+    assert paired.status_code == 200
+
+    assert pilot.client.post(f"{API}/auth/pairing", json={"code": "AAAA-BBBB-CCCC"}).status_code == 404
+    assert pilot.client.post(f"{API}/auth/pairing", json={"code": "invalide"}).status_code == 422
+    assert pilot.client.post(f"{API}/auth/pairing", json={"code": code}).status_code == 404
+
+
 def test_expired_code_cannot_register_a_new_device(pilot):
     grant = pilot.client.post(f"{API}/devices/pairing-codes", json={"login": "proprietaire"})
     assert grant.status_code == 201

@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/network/mobile_store_invitation.dart';
+import '../core/network/server_invitation.dart';
 import '../data/security_repository.dart';
 import '../data/store_device_repository.dart';
 import '../data/store_starting_stock.dart';
 import '../data/store_sync_repository.dart';
 import '../widgets/barcode_scan_button.dart';
+import '../widgets/qsm_code_image.dart';
 import '../widgets/save_dialog.dart';
 import '../widgets/store_sync_panel.dart';
 import '../widgets/workflow_widgets.dart';
@@ -26,7 +28,7 @@ class StoreDevicesScreen extends StatelessWidget {
           return workflowList([
             if (link?.fingerprint == null)
               workflowAction('Générer un code', Icons.vpn_key_outlined,
-                  () => _issueCode(context, link?.address ?? '')),
+                  () => _issueCode(context, link)),
             if (BarcodeScanButton.isSupported)
               workflowAction('Scanner une invitation', Icons.qr_code_scanner,
                   () => _scan(context, reload, link)),
@@ -83,8 +85,8 @@ class StoreDevicesScreen extends StatelessWidget {
         },
       );
 
-  Future<void> _issueCode(BuildContext context, String address) async {
-    final access = _ServerFields(address: address);
+  Future<void> _issueCode(BuildContext context, StoreDeviceLink? link) async {
+    final access = _ServerFields(address: link?.address ?? '');
     var account = '';
     ({String code, DateTime expiresAt})? grant;
     final saved = await workflowForm(context, 'Générer un code d’association', [
@@ -97,11 +99,36 @@ class StoreDevicesScreen extends StatelessWidget {
     }, submitLabel: 'Générer');
     if (!saved || !context.mounted || grant == null) return;
     final issued = grant!;
+    late final String payload;
+    try {
+      payload = ServerJoinInvitation(
+        address: access.address,
+        login: account,
+        code: issued.code,
+      ).encode();
+    } on FormatException {
+      if (context.mounted) {
+        workflowError(
+            context, StateError('Le code reçu ne peut pas former un QR.'));
+      }
+      return;
+    }
     await workflowDetails(context, 'Code d’association', [
+      Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 300),
+          child: QsmCodeImage(
+              value: payload,
+              description: 'QR d’association au magasin QSM',
+              square: true),
+        ),
+      ),
       SelectableText(issued.code,
           style: Theme.of(context).textTheme.headlineSmall),
       Text(
           'Pour $account. Valable jusqu’au ${_date(context, issued.expiresAt)}.'),
+      const Text(
+          'Sur le nouvel appareil, ouvre QSM et touche « Rejoindre un magasin par QR ».'),
       OutlinedButton.icon(
         onPressed: () => Clipboard.setData(ClipboardData(text: issued.code)),
         icon: const Icon(Icons.copy_outlined),

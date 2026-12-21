@@ -80,6 +80,7 @@ class DevicePairingCode(Base):
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     device_id: Mapped[UUID | None] = mapped_column(ForeignKey("store_devices.id"))
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class DeviceSyncAccess(Base):

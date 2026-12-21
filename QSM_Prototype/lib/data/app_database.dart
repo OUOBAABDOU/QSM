@@ -26,7 +26,7 @@ import 'supplier_billing_migration.dart';
 class AppDatabase {
   AppDatabase._();
   static final AppDatabase instance = AppDatabase._();
-  static const schemaVersion = 30;
+  static const schemaVersion = 31;
   Database? _db;
 
   bool get isOpen => _db?.isOpen ?? false;
@@ -201,6 +201,9 @@ class AppDatabase {
     }
     if (oldVersion < 30 && newVersion >= 30) {
       await migrateStoreDeliveries(db);
+    }
+    if (oldVersion < 31 && newVersion >= 31) {
+      await migrateMobileJoinRequests(db);
     }
   }
 

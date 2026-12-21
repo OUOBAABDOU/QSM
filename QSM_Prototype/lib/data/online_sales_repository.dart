@@ -130,6 +130,16 @@ class OnlineSalesRepository {
     return data['display_name'] as String;
   }
 
+  Future<String> signInPairing(String code) async {
+    final data = _object(
+      await api.send('POST', '/auth/pairing', body: {'code': code}),
+    );
+    _login = data['login'] as String;
+    _token = data['access_token'] as String;
+    _role = data['role'] as String;
+    return data['display_name'] as String;
+  }
+
   Future<void> signOut() async {
     final token = _token;
     _token = null;
