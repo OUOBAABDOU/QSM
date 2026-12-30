@@ -81,6 +81,12 @@ void main() {
           displayName: 'Magasinier',
           password: password,
           role: 'STOCK_KEEPER');
+      // This scenario verifies synchronized credit workflows. Grant the
+      // cashier this permission explicitly; it is no longer a default grant.
+      await db.insert('qsm_role_permissions', {
+        'role_id': 'CASHIER',
+        'permission_code': 'sales.credit',
+      });
 
       final products = ProductRepository(executor: db);
       await products.save(
