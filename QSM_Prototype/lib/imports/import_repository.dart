@@ -50,7 +50,8 @@ class ImportRepository {
     try {
       return await _db.transaction((txn) async {
         await _authorize(selection.kind, txn);
-        if ({ImportKind.products, ImportKind.openingStock}.contains(selection.kind)) {
+        if ({ImportKind.products, ImportKind.openingStock}
+            .contains(selection.kind)) {
           await MobileStoreScope.requireStandaloneStock(txn, 'Cet import');
         }
         final plan = await _prepare(txn, selection);
@@ -204,7 +205,19 @@ class ImportRepository {
           in await txn.query('categories', columns: ['id', 'name']))
         _key(category['name'] as String): category['id'] as String,
     };
-    final units = {for (final unit in productUnits) importLabelKey(unit): unit};
+    final unitTable = await txn.rawQuery('''
+      SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'activity_units'
+    ''');
+    final configuredUnits = unitTable.isEmpty
+        ? productUnits
+        : [
+            for (final row in await txn.query('activity_units',
+                columns: ['name'], where: 'active = 1', orderBy: 'name'))
+              row['name'] as String,
+          ];
+    final units = {
+      for (final unit in configuredUnits) importLabelKey(unit): unit
+    };
     final fileReferences = <String>{};
     final fileBarcodes = <String>{};
     final repository = ProductRepository(executor: txn);
@@ -225,7 +238,7 @@ class ImportRepository {
       }
       if (unit == null) {
         row.issue(ImportField.unit,
-            'Unité inconnue. Unités QSM : ${productUnits.join(', ')}.');
+            'Unité inconnue. Unités autorisées : ${configuredUnits.join(', ')}.');
         return null;
       }
       final category = row.optional(ImportField.category);

@@ -190,6 +190,41 @@ void main() {
             'Une configuration ancienne ne doit pas écraser la version validée.');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('Le profil maquis propose les catégories et unités de boissons',
+      () async {
+    final experience = ExperienceRepository(owner);
+    await experience.initialize(
+      businessName: 'Maquis test',
+      currency: 'XOF',
+      profile: const InstallationProfile(activity: ActivityProfile.maquis),
+    );
+
+    expect((await experience.profile()).activity, ActivityProfile.maquis);
+    expect(activityLabel(ActivityProfile.maquis), 'Maquis – boissons');
+    expect(
+        suggestedCategories(ActivityProfile.maquis),
+        containsAll([
+          'Boissons gazeuses',
+          'Eaux',
+          'Jus et boissons énergisantes',
+          'Bières',
+          'Vins',
+          'Spiritueux',
+        ]));
+    expect(
+        suggestedUnits(ActivityProfile.maquis),
+        containsAll([
+          'bouteille',
+          'canette',
+          'casier',
+          'carton',
+          'verre',
+          'litre',
+        ]));
+    final categories = await db.query('categories', columns: ['name']);
+    expect(categories.map((row) => row['name']), contains('Bières'));
+  });
+
   test('La devise est protégée après le premier mouvement de stock', () async {
     final experience = ExperienceRepository(owner);
     await experience.initialize(

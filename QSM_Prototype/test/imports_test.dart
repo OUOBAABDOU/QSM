@@ -214,6 +214,19 @@ void main() {
           isEmpty);
     });
 
+    test('L’import respecte les unités actives de l’activité', () async {
+      await db.update('activity_units', {'active': 0},
+          where: 'name = ?', whereArgs: ['casier']);
+      final imports = ImportRepository(owner);
+      final activeUnit = _csv(ImportKind.products,
+          'Référence;Nom;Unité\nBOI-1;Boisson test;canette\n');
+      expect((await imports.preview(activeUnit)).canApply, isTrue);
+
+      final inactiveUnit = _csv(ImportKind.products,
+          'Référence;Nom;Unité\nBOI-2;Casier test;casier\n');
+      expect((await imports.preview(inactiveUnit)).issues, hasLength(1));
+    });
+
     test('Une erreur d’écriture annule toutes les lignes et les catégories',
         () async {
       final imports = ImportRepository(owner);
