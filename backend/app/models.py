@@ -34,6 +34,26 @@ class Store(Identified, Base):
     sync_position: Mapped[int] = mapped_column(BigInteger, server_default="0")
 
 
+class StoreConfiguration(Base):
+    __tablename__ = "store_configurations"
+    __table_args__ = (
+        CheckConstraint("language IN ('fr','en')", name="ck_store_language"),
+    )
+    store_id: Mapped[UUID] = mapped_column(ForeignKey("stores.id"), primary_key=True)
+    activity_profile: Mapped[str] = mapped_column(String(32))
+    language: Mapped[str] = mapped_column(String(2))
+    currency: Mapped[str] = mapped_column(String(3))
+
+
+class InterfacePreference(Base):
+    __tablename__ = "interface_preferences"
+    __table_args__ = (
+        CheckConstraint("mode IN ('simplified','advanced')", name="ck_interface_mode"),
+    )
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(12))
+
+
 class Location(Identified, Base):
     __tablename__ = "locations"
     __table_args__ = (
@@ -61,6 +81,13 @@ class AuthSession(Base):
     __tablename__ = "auth_sessions"
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class AuthAttemptLimit(Base):
+    __tablename__ = "auth_attempt_limits"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    attempts: Mapped[int]
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 

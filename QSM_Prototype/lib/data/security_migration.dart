@@ -179,7 +179,6 @@ class SecurityMigration {
         'sales.create',
         'sales.read',
         'customers.manage',
-        'sales.credit',
         'cash.manage',
         'deliveries.manage'
       ],

@@ -49,6 +49,7 @@ class ProductSalesRow {
 
 class StockAlertRow {
   final String productId;
+  final String locationId;
   final String productName;
   final String locationName;
   final int availableQuantityMinor;
@@ -57,6 +58,7 @@ class StockAlertRow {
   final String unit;
   const StockAlertRow({
     required this.productId,
+    required this.locationId,
     required this.productName,
     required this.locationName,
     required this.availableQuantityMinor,

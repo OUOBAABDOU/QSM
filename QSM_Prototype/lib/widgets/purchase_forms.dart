@@ -108,7 +108,6 @@ class _PurchaseOrderFormState extends State<PurchaseOrderForm> {
   final _operationKey = const Uuid().v4();
   late final List<_OrderLineDraft> _lines = [_newLine()];
   late String _supplier = widget.suppliers.first['id'] as String;
-  String _reference = '';
   String? _notes;
   String? _destination;
 
@@ -125,7 +124,6 @@ class _PurchaseOrderFormState extends State<PurchaseOrderForm> {
       title: 'Nouvelle commande',
       onSave: () async {
         await widget.repository.createPurchaseOrder(
-          orderNumber: _reference,
           supplierId: _supplier,
           notes: _notes,
           destinationLocationId: _destination,
@@ -147,12 +145,7 @@ class _PurchaseOrderFormState extends State<PurchaseOrderForm> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 12,
         children: [
-          TextFormField(
-            decoration:
-                const InputDecoration(labelText: 'Référence de commande'),
-            validator: requiredText,
-            onSaved: (value) => _reference = value!.trim(),
-          ),
+          const Text('Le numéro de commande sera généré automatiquement.'),
           DropdownButtonFormField<String>(
             initialValue: _supplier,
             isExpanded: true,
@@ -310,7 +303,6 @@ class PurchaseReceiptForm extends StatelessWidget {
     var location = locations.any((row) => row['id'] == defaultLocation)
         ? defaultLocation!
         : locations.first['id'] as String;
-    var reference = '';
     String? note, receiver;
     final quantities = <String, double>{};
     final lotIds = <String, String>{};
@@ -323,7 +315,6 @@ class PurchaseReceiptForm extends StatelessWidget {
       onSave: () async {
         await repository.receivePurchase(
           purchaseOrderId: orderId,
-          receiptNumber: reference,
           locationId: location,
           quantities: quantities,
           quantitiesInOrderUnits: true,
@@ -339,12 +330,7 @@ class PurchaseReceiptForm extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 12,
         children: [
-          TextFormField(
-            decoration:
-                const InputDecoration(labelText: 'Référence de réception'),
-            validator: requiredText,
-            onSaved: (value) => reference = value!.trim(),
-          ),
+          const Text('Le numéro de réception sera généré automatiquement.'),
           DropdownButtonFormField<String>(
             initialValue: location,
             isExpanded: true,

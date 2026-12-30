@@ -104,12 +104,10 @@ Finder _catalogueText(String text) =>
 
 Future<void> _createProduct(
   WidgetTester tester, {
-  required String sku,
   required String name,
   required Finder afterSave,
 }) async {
   await _openProductForm(tester);
-  await _fill(tester, 'Référence / SKU *', sku);
   await _fill(tester, 'Désignation *', name);
   await _tap(tester, find.text('Enregistrer'));
   await _waitFor(tester, afterSave);
@@ -194,9 +192,7 @@ void main() {
   ) async {
     await startApp(tester);
     await _openProductForm(tester);
-    await _fill(tester, 'Référence / SKU *', 'QSM-TUBE-001');
     await _fill(tester, 'Désignation *', 'Tuyau PVC de test');
-    await _fill(tester, 'Code-barres (facultatif)', '2000000000101');
     await _tap(tester, find.byType(DropdownButtonFormField<String?>));
     await tester.pumpAndSettle();
     await _tap(tester, find.text('Plomberie'));
@@ -210,10 +206,14 @@ void main() {
     await _fill(tester, 'Seuil minimum (préparation du module stock)', '4,5');
     await _fill(tester, 'Description / notes', 'Article de démonstration');
     await _tap(tester, find.text('Enregistrer'));
-    await _waitFor(tester, _catalogueText('QSM-TUBE-001'));
+    await _waitFor(tester, _catalogueText('Tuyau PVC de test'));
     await tester.pumpAndSettle();
     expect(find.text('450.75'), findsOneWidget);
     final product = (await products(tester)).single;
+    final tubeSku = product['sku'] as String;
+    final tubeBarcode = product['barcode'] as String;
+    expect(tubeSku, startsWith('PLB-'));
+    expect(tubeBarcode, startsWith('QSM-'));
     expect(product, containsPair('purchase_price', 325.5));
     expect(product, containsPair('sale_price', 450.75));
     expect(product, containsPair('min_stock', 4.5));
@@ -222,28 +222,29 @@ void main() {
 
     await _createProduct(
       tester,
-      sku: 'QSM-CIMENT-002',
       name: 'Sac de ciment de test',
-      afterSave: _catalogueText('QSM-CIMENT-002'),
+      afterSave: _catalogueText('Sac de ciment de test'),
     );
     expect(find.text('2 produit(s)'), findsOneWidget);
-    for (final search in ['Tuyau PVC', 'qsm-tube-001', '2000000000101']) {
+    final secondSku = (await products(tester))
+        .singleWhere((row) => row['name'] == 'Sac de ciment de test')['sku'];
+    for (final search in ['Tuyau PVC', tubeSku.toLowerCase(), tubeBarcode]) {
       await tester.enterText(find.byType(TextField), search);
       await tester.pump();
-      await _waitFor(tester, _catalogueText('QSM-TUBE-001'));
+      await _waitFor(tester, _catalogueText('Tuyau PVC de test'));
       expect(find.text('1 produit(s)'), findsOneWidget);
-      expect(find.text('QSM-CIMENT-002'), findsNothing);
+      expect(find.text(secondSku as String), findsNothing);
     }
     await tester.enterText(find.byType(TextField), 'aucun résultat');
     await tester.pump();
     await _waitFor(tester, find.textContaining('Aucun produit'));
     expect(find.text('0 produit(s)'), findsOneWidget);
     await _tap(tester, find.byIcon(Icons.clear));
-    await _waitFor(tester, _catalogueText('QSM-CIMENT-002'));
+    await _waitFor(tester, _catalogueText('Sac de ciment de test'));
     expect(find.text('2 produit(s)'), findsOneWidget);
   });
 
-  testWidgets('Scan Android dans la fiche, le catalogue et la vente',
+  testWidgets('Scan Android de la fiche au catalogue et à la vente',
       (tester) async {
     const code = '000321';
     final previousCamera = MobileScannerPlatform.instance;
@@ -276,8 +277,6 @@ void main() {
     });
 
     final scanButton = find.byType(BarcodeScanButton);
-    final dialogScanButton =
-        find.descendant(of: find.byType(AlertDialog), matching: scanButton);
     Future<void> openScanner(Finder button) async {
       await _tap(tester, button);
       await tester.pumpAndSettle();
@@ -285,45 +284,37 @@ void main() {
     }
 
     await _openProductForm(tester);
-    await _fill(tester, 'Référence / SKU *', 'SCAN');
     await _fill(tester, 'Désignation *', 'Article scanné');
     await _fill(tester, 'Prix de vente', '18,50');
-    camera.denyPermission = true;
-    await openScanner(dialogScanButton);
-    expect(find.textContaining('Autorise QSM'), findsOneWidget);
-    await _tap(tester, find.byType(BackButton));
-    await tester.pumpAndSettle();
-    expect(find.text('SCAN'), findsOneWidget);
-
-    camera.denyPermission = false;
-    await openScanner(dialogScanButton);
-    camera.report([code, 'DUP']);
-    await tester.pump();
-    expect(find.byType(MobileScanner), findsOneWidget);
-    camera.report([code]);
+    final productScanButton =
+        find.descendant(of: find.byType(AlertDialog), matching: scanButton);
+    await openScanner(productScanButton);
     camera.report([code]);
     await tester.pumpAndSettle();
-    expect(find.text('Nouveau produit').hitTestable(), findsOneWidget);
     await _tap(tester, find.text('Enregistrer'));
-    await _waitFor(tester, _catalogueText('SCAN').hitTestable());
+    await _waitFor(tester, _catalogueText('Article scanné').hitTestable());
     await tester.pumpAndSettle();
-    expect((await products(tester)).last['barcode'], code);
+    final product = (await products(tester)).last;
+    final sku = product['sku'] as String;
+    final autoCode = product['barcode'] as String;
+    expect(autoCode, code);
 
     await openScanner(scanButton);
-    camera.report([code]);
+    camera.report([autoCode]);
     await _waitFor(tester, find.text('1 produit(s)').hitTestable());
-    expect(_catalogueText('SCAN'), findsOneWidget);
+    expect(_catalogueText('Article scanné'), findsOneWidget);
     expect(_catalogueText('AUTRE'), findsNothing);
 
     await _tap(tester, find.text('Ventes'));
     await _waitFor(tester, find.text('Nouvelle vente'));
     await _tap(tester, find.text('Nouvelle vente'));
     await tester.pumpAndSettle();
-    await _fill(tester, 'Numéro du document', 'SCAN-VTE');
-    await openScanner(dialogScanButton);
-    camera.report([code]);
+    final saleScanButton =
+        find.descendant(of: find.byType(AlertDialog), matching: scanButton);
+    await openScanner(saleScanButton);
+    camera.report([autoCode]);
     await tester.pumpAndSettle();
-    expect(find.text('SCAN · Article scanné'), findsWidgets);
+    expect(find.text('$sku · Article scanné'), findsWidgets);
     expect(
       tester
           .widget<TextFormField>(
@@ -335,18 +326,19 @@ void main() {
       ('INCONNU', 'Aucun produit actif'),
       ('DUP', 'Plusieurs produits'),
     ]) {
-      await openScanner(dialogScanButton);
+      await openScanner(saleScanButton);
       camera.report([detected]);
       await tester.pumpAndSettle();
       expect(find.textContaining(message), findsOneWidget);
     }
     await _tap(tester, find.text('Enregistrer'));
-    await _waitFor(tester, find.text('SCAN-VTE').hitTestable());
+    final generatedSaleNumber = 'VTE-${DateTime.now().year}-000001';
+    await _waitFor(tester, find.text(generatedSaleNumber).hitTestable());
     final lines = await tester.runAsync(() => database!.rawQuery('''
       SELECT p.sku, l.unit_price FROM sales_document_lines l
       JOIN products p ON p.id = l.product_id
     '''));
-    expect(lines, [containsPair('sku', 'SCAN')]);
+    expect(lines, [containsPair('sku', sku)]);
     expect(lines!.single['unit_price'], 18.5);
     expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
@@ -357,8 +349,7 @@ void main() {
     await startApp(tester);
     await _openProductForm(tester);
     await _tap(tester, find.text('Enregistrer'));
-    expect(find.text('Champ obligatoire'), findsNWidgets(2));
-    await _fill(tester, 'Référence / SKU *', 'QSM-INVALIDE-001');
+    expect(find.text('Champ obligatoire'), findsOneWidget);
     await _fill(tester, 'Désignation *', 'Produit invalide');
     await _fill(tester, 'Prix d’achat', '-1');
     await _fill(tester, 'Prix de vente', 'abc');
@@ -367,25 +358,25 @@ void main() {
     expect(await products(tester), isEmpty);
   });
 
-  testWidgets('Refus d’un doublon de référence SKU avec une autre casse', (
+  testWidgets('Les références automatiques restent distinctes', (
     tester,
   ) async {
     await startApp(tester);
     await _createProduct(
       tester,
-      sku: 'QSM-VIS-001',
       name: 'Boîte de vis',
-      afterSave: _catalogueText('QSM-VIS-001'),
+      afterSave: _catalogueText('Boîte de vis'),
     );
+    final firstSku = (await products(tester)).single['sku'];
     await _createProduct(
       tester,
-      sku: 'qsm-vis-001',
       name: 'Doublon de vis',
-      afterSave: find.textContaining('Enregistrement impossible'),
+      afterSave: _catalogueText('Doublon de vis'),
     );
-    expect(find.byType(AlertDialog), findsOneWidget);
     final rows = await products(tester);
-    expect(rows.single['name'], 'Boîte de vis');
+    expect(rows, hasLength(2));
+    expect(rows.map((row) => row['sku']).toSet(), hasLength(2));
+    expect(rows.any((row) => row['sku'] == firstSku), isTrue);
   });
 
   testWidgets('Modification persistante et archivage sans suppression', (
@@ -394,9 +385,8 @@ void main() {
     await startApp(tester);
     await _createProduct(
       tester,
-      sku: 'QSM-CLE-001',
       name: 'Clé plate',
-      afterSave: _catalogueText('QSM-CLE-001'),
+      afterSave: _catalogueText('Clé plate'),
     );
     final original = (await products(tester)).single;
     await _tap(tester, find.byTooltip('Modifier'));
@@ -417,12 +407,12 @@ void main() {
     await tester.pumpAndSettle();
     await _tap(tester, find.text('Annuler'));
     await tester.pumpAndSettle();
-    expect(find.text('QSM-CLE-001'), findsOneWidget);
+    expect(find.text(original['sku'] as String), findsOneWidget);
     await _tap(tester, find.byTooltip('Archiver'));
     await tester.pumpAndSettle();
     await _tap(tester, find.widgetWithText(FilledButton, 'Archiver'));
     await _waitFor(tester, find.text('0 produit(s)'));
-    expect(find.text('QSM-CLE-001'), findsNothing);
+    expect(find.text(original['sku'] as String), findsNothing);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(() => database!.close());
@@ -438,7 +428,6 @@ void main() {
   testWidgets('Refus d’un prix infini', (tester) async {
     await startApp(tester);
     await _openProductForm(tester);
-    await _fill(tester, 'Référence / SKU *', 'QSM-INFINI-001');
     await _fill(tester, 'Désignation *', 'Produit avec prix infini');
     await _fill(tester, 'Prix de vente', 'Infinity');
     await _tap(tester, find.text('Enregistrer'));

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 abstract final class QsmColors {
   static const navy = Color(0xFF0B2545);
-  static const emerald = Color(0xFF10B981);
+  static const emerald = Color(0xFF16A34A);
   static const canvas = Color(0xFFF8FAFC);
   static const surface = Colors.white;
   static const border = Color(0xFFE2E8F0);

@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
-from app.api import auth, cash, device_sync_access, devices, offline_stock, products, sales, stock, store_conflicts, store_sync
+from app.api import auth, cash, device_sync_access, devices, experience, offline_stock, products, sales, stock, store_conflicts, store_sync
 from app.db import Db, make_engine
 from app.errors import problem
 
@@ -23,7 +23,7 @@ def create_app(url: str | None = None) -> FastAPI:
 
     application = FastAPI(title="QSM – Vente connectée", version="0.1.0", lifespan=lifespan)
     for router in (
-        auth.router, products.router, stock.router, cash.router, sales.router, devices.router,
+        auth.router, experience.router, products.router, stock.router, cash.router, sales.router, devices.router,
         device_sync_access.router, offline_stock.router, store_sync.router, store_conflicts.router,
     ):
         application.include_router(router, prefix="/api/v1")

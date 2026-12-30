@@ -1,10 +1,13 @@
 package com.qsm.qsm
 
 import android.Manifest
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
@@ -27,6 +30,62 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         FlutterEngineCache.getInstance().put(mobileHostEngine, flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "qsm/share")
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "text" -> {
+                            val text = call.arguments as? String
+                            if (text.isNullOrBlank()) {
+                                result.error("SHARE", "Le texte à partager est vide.", null)
+                            } else {
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, text)
+                                }
+                                startActivity(Intent.createChooser(send, "Partager"))
+                                result.success(null)
+                            }
+                        }
+                        "pdf" -> {
+                            val args = call.arguments as? Map<*, *>
+                            val bytes = args?.get("bytes") as? ByteArray
+                            val requestedName = args?.get("fileName") as? String
+                            if (bytes == null || bytes.isEmpty() || requestedName.isNullOrBlank()) {
+                                result.error("SHARE", "Le PDF à partager est vide ou invalide.", null)
+                            } else {
+                                val safeName = requestedName
+                                    .substringAfterLast('/')
+                                    .substringAfterLast('\\')
+                                    .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                    .let { if (it.endsWith(".pdf", ignoreCase = true)) it else "$it.pdf" }
+                                val directory = java.io.File(cacheDir, "qsm-share")
+                                directory.mkdirs()
+                                directory.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86_400_000L }
+                                    ?.forEach { it.delete() }
+                                val file = java.io.File(directory, "${System.currentTimeMillis()}-$safeName")
+                                file.writeBytes(bytes)
+                                val uri: Uri = FileProvider.getUriForFile(
+                                    this,
+                                    "$packageName.qsm.files",
+                                    file,
+                                )
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "application/pdf"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    clipData = ClipData.newUri(contentResolver, safeName, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                startActivity(Intent.createChooser(send, "Partager le PDF"))
+                                result.success(null)
+                            }
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (error: Exception) {
+                    result.error("SHARE", "Le partage est indisponible.", error.message)
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, mobileHostChannel)
             .setMethodCallHandler { call, result ->
                 when (call.method) {

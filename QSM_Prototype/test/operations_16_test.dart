@@ -134,6 +134,70 @@ void main() {
         throwsA(isA<DatabaseException>()));
   });
 
+  test('Les numéros de vente, devis et achats sont générés', () async {
+    final actor = await owner(), id = await product();
+    final sales = SalesRepository(db);
+    final quote = await sales.createDocument(
+        type: 'QUOTE',
+        lines: [SaleLineInput(productId: id, quantity: 1, unitPrice: 50)]);
+    final sale = await sales.createDocument(
+        type: 'SALE',
+        locationId: _store,
+        tariff: SaleTariff.retail,
+        paymentMode: 'CASH',
+        lines: [SaleLineInput(productId: id, quantity: 1, unitPrice: 50)]);
+    final conversionQuote = await sales.createDocument(
+        type: 'QUOTE',
+        lines: [SaleLineInput(productId: id, quantity: 1, unitPrice: 50)]);
+    final convertedSale = await sales.convertQuoteToSale(
+        quoteId: conversionQuote,
+        locationId: _store,
+        channel: 'RETAIL',
+        paymentMode: 'CASH');
+    final documents = await db.query('sales_documents',
+        where: 'id IN (?, ?, ?, ?)',
+        whereArgs: [quote, sale, conversionQuote, convertedSale],
+        orderBy: 'document_type');
+    final quoteNumber = documents
+        .singleWhere((row) => row['id'] == quote)['document_number'] as String;
+    final saleNumber = documents
+        .singleWhere((row) => row['id'] == sale)['document_number'] as String;
+    final year = DateTime.now().year;
+    expect(quoteNumber, 'DEV-$year-000001');
+    expect(saleNumber, 'VTE-$year-000001');
+    expect(
+        documents.singleWhere(
+            (row) => row['id'] == conversionQuote)['document_number'],
+        'DEV-$year-000002');
+    expect(
+        documents.singleWhere(
+            (row) => row['id'] == convertedSale)['document_number'],
+        'VTE-$year-000002');
+
+    final purchases = PurchaseRepository(db);
+    final supplier = await purchases.createSupplier(
+        code: 'FOU-AUTO', name: 'Fournisseur auto');
+    final order = await purchases.createPurchaseOrder(
+        supplierId: supplier,
+        lines: [PurchaseLineInput(productId: id, quantity: 2, unitCost: 10)],
+        actor: actor);
+    expect(
+        (await db.query('purchase_orders',
+                columns: ['order_number'], where: 'id = ?', whereArgs: [order]))
+            .single['order_number'],
+        'ACH-$year-000001');
+    final line = (await purchases.orderDetails(order)).single;
+    await purchases.receivePurchase(
+        purchaseOrderId: order,
+        locationId: _store,
+        quantities: {line['id'] as String: 2},
+        actor: actor);
+    expect(
+        (await purchases.receiptHistory(purchaseOrderId: order))
+            .single['receipt_number'],
+        'REC-$year-000001');
+  });
+
   test(
       'Identification sans doubler le stock, expédition et réceptions partielles',
       () async {
@@ -615,7 +679,6 @@ void main() {
 
     final line = (await sales.documentLines(sale)).single['id'] as String;
     final returned = await pos.customerReturn(
-        number: 'R-DOC',
         lineId: line,
         quantity: 1,
         disposition: 'RESTOCK',
@@ -623,6 +686,10 @@ void main() {
         method: 'cash',
         key: 'retour',
         cashSession: cashId);
+    final returnNumber =
+        (await db.query('sale_returns', where: 'id = ?', whereArgs: [returned]))
+            .single['number'];
+    expect(returnNumber, 'RET-${DateTime.now().year}-000001');
     final credit =
         await documents.issue(CommercialDocumentKind.creditNote, returned);
     expect(credit.number, 'AV-000001');
@@ -631,8 +698,25 @@ void main() {
     expect(await db.query('commercial_documents'), hasLength(4));
   });
 
+  test('Le changement de mot de passe conserve uniquement la session courante',
+      () async {
+    final current = await owner();
+    final security = SecurityRepository(db);
+    final other =
+        (await security.login('owner', _testPassword, platform: 'test'))!;
+    const replacement = 'Nouvelle phrase secrète QSM';
+    await security.changePassword(current, _testPassword, replacement);
+    await current.check('users.manage');
+    await expectLater(other.check('users.manage'), throwsStateError);
+    expect(
+        await security.login('owner', _testPassword, platform: 'test'), isNull);
+    expect(await security.login('owner', replacement, platform: 'test'),
+        isNotNull);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('Sauvegarde chiffrée, contrôle du mot de passe et restauration locale',
       () async {
+    await db.rawQuery('PRAGMA journal_mode = WAL');
     final actor = await owner();
     final id = await product(quantity: 3);
     final repository = LocalBackupRepository(actor);
@@ -714,9 +798,7 @@ void main() {
 
     await expectLater(
         cash.openSession(
-            cashRegisterId: register,
-            openingAmountMinor: 0,
-            actor: viewer),
+            cashRegisterId: register, openingAmountMinor: 0, actor: viewer),
         throwsStateError);
     expect(await cash.sessions(), isEmpty);
 
@@ -734,7 +816,8 @@ void main() {
         throwsStateError);
     expect(await cash.transactions(sessionId), isEmpty);
 
-    Future<String> pay(int amount, String method, String key) =>
+    Future<String> pay(
+            int amount, String method, String key) =>
         cash.recordPayment(
             CashPaymentInput(
                 cashRegisterId: register,
@@ -762,9 +845,7 @@ void main() {
 
     expect(await cash.expectedCashBalance(sessionId), 1260000);
     await cash.closeSession(
-        sessionId: sessionId,
-        countedAmountMinor: 1250000,
-        actor: cashier);
+        sessionId: sessionId, countedAmountMinor: 1250000, actor: cashier);
     await expectLater(
         cash.closeSession(
             sessionId: sessionId, countedAmountMinor: 0, actor: cashier),
@@ -790,10 +871,10 @@ void main() {
     ]) {
       expect(events.containsKey(action), isTrue, reason: action);
     }
-    expect(audit.where((row) => row['action'] == 'CASH_SESSION_CLOSED').length,
-        1);
-    expect(events['CASH_SESSION_OPENED']!['actor_user_id'],
-        ownerSession.userId);
+    expect(
+        audit.where((row) => row['action'] == 'CASH_SESSION_CLOSED').length, 1);
+    expect(
+        events['CASH_SESSION_OPENED']!['actor_user_id'], ownerSession.userId);
     expect(events['CASH_SESSION_CLOSED']!['actor_user_id'], cashier.userId);
     final closedDetails =
         jsonDecode(events['CASH_SESSION_CLOSED']!['details_json'] as String);
@@ -843,7 +924,7 @@ void main() {
         (await ContactsRepository(session).parties()).single['payable'], -1180);
   });
 
-  testWidgets('Premier démarrage et recherche avec le clavier sur téléphone',
+  testWidgets('Création du compte et configuration de l’activité',
       (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(360, 820);
@@ -852,8 +933,8 @@ void main() {
     addTearDown(tester.view.resetViewInsets);
     await tester.pumpWidget(const QsmApp());
     await _ready(tester, find.text('Créer le compte propriétaire'));
+    expect(find.text('Identifiant'), findsNothing);
     for (final (label, value) in [
-      ('Identifiant', 'qsm-test'),
       ('Nom du propriétaire', 'Compte de test'),
       ('Mot de passe', _testPassword),
       ('Confirmer le mot de passe', _testPassword),
@@ -861,41 +942,66 @@ void main() {
       await tester.enterText(find.widgetWithText(TextFormField, label), value);
       await tester.pump();
     }
+    await tester.ensureVisible(find.text('Créer mon compte'));
     await tester.tap(find.text('Créer mon compte'));
-    await _ready(tester, find.text('Catalogue des produits'));
-    expect(find.byType(NavigationBar), findsOneWidget);
-
-    final search = find.byType(TextField);
-    await tester.ensureVisible(search);
-    await tester.enterText(search, 'ESSAI-001');
-    tester.view.viewInsets = const FakeViewPadding(bottom: 340);
-    await tester.pump();
-    await tester.ensureVisible(search);
-    expect(search.hitTestable(), findsOneWidget);
-    expect(tester.takeException(), isNull);
-
-    FocusManager.instance.primaryFocus?.unfocus();
-    tester.view.resetViewInsets();
-    await _ready(tester, find.textContaining('Aucun produit.'));
-    await tester.tap(find.text('Menu'));
+    await _ready(tester, find.text('Valider ma configuration'));
+    expect(find.text('Autoriser le mode avancé'), findsNothing);
+    await tester.tap(find.text('Activité générale'));
     await tester.pumpAndSettle();
-    expect(find.text('Stocks avancés'), findsOneWidget);
-    expect(find.text('Contacts'), findsOneWidget);
-    await tester.ensureVisible(find.text('Rapports'));
-    await tester.tap(find.text('Rapports'));
-    await _ready(tester, find.text('Alertes de stock'));
-    expect(tester.takeException(), isNull);
-
-    await tester.tap(find.byType(BackButton));
+    await tester.tap(find.text('Quincaillerie et BTP'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Menu'));
+    expect(find.text('Matériaux'), findsOneWidget);
+    expect(find.text('Plomberie'), findsOneWidget);
+    expect(find.text('Ciment et liants'), findsNothing);
+    await tester.scrollUntilVisible(find.text('Champs produits'), 180,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text('Matière'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Ajouter une catégorie'), -180,
+        scrollable: find.byType(Scrollable).first);
+    await tester.tap(find.text('Ajouter une catégorie'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Administration'));
-    await tester.tap(find.text('Administration'));
-    await _ready(tester, find.text('Importer des données'));
-    await tester.tap(find.text('Importer des données'));
-    await _ready(tester, find.text('Choisir un fichier Excel ou CSV'));
-    expect(find.text('Type de données'), findsOneWidget);
+    await tester.enterText(
+        find.descendant(
+            of: find.byType(AlertDialog), matching: find.byType(TextField)),
+        'Fixations');
+    await tester.tap(find.text('Appliquer'));
+    await tester.pumpAndSettle();
+    expect(find.text('Fixations'), findsOneWidget);
+    await tester.tap(find.text('Valider ma configuration'));
+    await _ready(tester, find.text('Résumé de la configuration'));
+    await tester.tap(find.text('Confirmer'));
+    await tester.runAsync(() async {
+      final row = await AppDatabase.instance.db.query('qsm_settings',
+          where: 'key = ?', whereArgs: ['usms_installation_profile']);
+      expect(row.single['value'].toString(), contains('"activity":"hardware"'));
+      final categories = await AppDatabase.instance.db.query('categories',
+          columns: ['name'], where: 'active = 1', orderBy: 'name');
+      expect(
+          categories.map((row) => row['name']),
+          containsAll([
+            'Matériaux',
+            'Outillage',
+            'Plomberie',
+            'Électricité',
+            'Fixations'
+          ]));
+      expect(categories.map((row) => row['name']),
+          isNot(contains('Ciment et liants')));
+      final units = await AppDatabase.instance.db
+          .query('activity_units', columns: ['name'], where: 'active = 1');
+      expect(units.map((row) => row['name']),
+          containsAll(['pièce', 'carton', 'm', 'kg']));
+      expect(units.map((row) => row['name']), isNot(contains('m³')));
+      final account = (await AppDatabase.instance.db
+              .query('qsm_users', columns: ['username', 'display_name']))
+          .single;
+      expect(account['username'], startsWith('owner-'));
+      expect(account['display_name'], 'Compte de test');
+    });
+    await _ready(tester, find.text('Bonjour, Compte de test'));
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 500)));
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 }

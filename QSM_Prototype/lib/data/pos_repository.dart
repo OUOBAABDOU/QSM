@@ -53,8 +53,9 @@ class PosRepository {
     return rows.single;
   }
 
-  Future<int> finalize(String sale, String cashSession, List<PosTender> tenders,
-      String key, {String? dueOn}) async {
+  Future<int> finalize(
+      String sale, String cashSession, List<PosTender> tenders, String key,
+      {String? dueOn}) async {
     final due = creditDueOn(dueOn);
     var change = 0, paid = 0;
     var awaitingHost = false;
@@ -235,7 +236,7 @@ class PosRepository {
   }
 
   Future<String> customerReturn({
-    required String number,
+    String? number,
     required String lineId,
     required double quantity,
     required String disposition,
@@ -265,14 +266,13 @@ class PosRepository {
               serialId
             ],
             session.userId, () async {
-          if (number.trim().isEmpty ||
-              reason.trim().isEmpty ||
+          if (reason.trim().isEmpty ||
               !quantity.isFinite ||
               quantity <= 0 ||
               !{'RESTOCK', 'DAMAGED', 'QUARANTINE'}.contains(disposition) ||
               !paymentMethods.containsKey(method)) {
             throw ArgumentError(
-                'Numéro, quantité, état et motif du retour obligatoires.');
+                'Quantité, état et motif du retour obligatoires.');
           }
           final lines = await txn.rawQuery('''
         SELECT sl.*, d.location_id, d.customer_id, d.grand_total
@@ -282,6 +282,10 @@ class PosRepository {
           if (lines.isEmpty)
             throw StateError('Sélectionner une ligne de vente validée.');
           final line = lines.single;
+          final returnNumber = number?.trim().isNotEmpty == true
+              ? number!.trim()
+              : await nextOperationNumber(txn,
+                  prefix: 'RET', table: 'sale_returns', column: 'number');
           final sale = line['document_id'] as String;
           final location = line['location_id'] as String;
           final portions = (await _portions(txn, lineId)).where(
@@ -335,7 +339,7 @@ class PosRepository {
               'transaction_type': 'refund',
               'payment_method': method,
               'amount_minor': refund,
-              'reference': number.trim(),
+              'reference': returnNumber,
               'note': reason.trim(),
               'created_by': session.userId,
               'created_at': utcNow()
@@ -343,7 +347,7 @@ class PosRepository {
           }
           await txn.insert('sale_returns', {
             'id': id,
-            'number': number.trim(),
+            'number': returnNumber,
             'sale_line_id': lineId,
             'session_id': refund > 0 ? cashSession : null,
             'quantity': posted,
@@ -362,7 +366,7 @@ class PosRepository {
                 locationId: location,
                 portion: StockPortion(posted, lotId: lotId, serialId: serialId),
                 movement: 'RECEIPT',
-                reference: number.trim(),
+                reference: returnNumber,
                 note: 'Retour client',
                 lineId: id);
           } else if (serialId != null) {

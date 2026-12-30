@@ -100,6 +100,7 @@ class SqliteReportingSource implements QsmReportingDataSource {
                         (r['max_stock'] as num))))
           StockAlertRow(
               productId: r['product_id'] as String,
+              locationId: r['location_id'] as String,
               productName: r['name'] as String,
               locationName: r['location_name'] as String,
               unit: r['unit'] as String,

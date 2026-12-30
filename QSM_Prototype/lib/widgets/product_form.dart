@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'session_scope.dart';
 import '../data/product_repository.dart';
+import '../data/activity_configuration_repository.dart';
 import '../models/product.dart';
 import '../screens/product_units_screen.dart';
 import 'barcode_scan_button.dart';
@@ -11,18 +12,19 @@ class ProductForm extends StatefulWidget {
       {super.key,
       required this.repository,
       required this.categories,
+      this.simplified = false,
       this.product});
   final ProductRepository repository;
   final List<Map<String, Object?>> categories;
   final Product? product;
+  final bool simplified;
   @override
   State<ProductForm> createState() => _ProductFormState();
 }
 
 class _ProductFormState extends State<ProductForm> {
   final _formKey = GlobalKey<FormState>();
-  late final TextEditingController _sku,
-      _barcode,
+  late final TextEditingController _barcode,
       _name,
       _purchase,
       _sale,
@@ -33,12 +35,14 @@ class _ProductFormState extends State<ProductForm> {
   String? _categoryId;
   String _unit = 'pièce';
   bool _saving = false;
+  List<ProductField> _customFields = const [];
+  List<String> _configuredUnits = productUnits;
+  final Map<String, TextEditingController> _customControllers = {};
 
   @override
   void initState() {
     super.initState();
     final p = widget.product;
-    _sku = TextEditingController(text: p?.sku ?? '');
     _barcode = TextEditingController(text: p?.barcode ?? '');
     _name = TextEditingController(text: p?.name ?? '');
     _purchase = TextEditingController(text: p?.purchasePrice.toString() ?? '0');
@@ -51,12 +55,40 @@ class _ProductFormState extends State<ProductForm> {
     _description = TextEditingController(text: p?.description ?? '');
     _categoryId = p?.categoryId;
     _unit = p?.unit ?? 'pièce';
+    _loadCustomSettings();
+  }
+
+  Future<void> _loadCustomSettings() async {
+    try {
+      final fields = await widget.repository.customFields();
+      final units = await widget.repository.configuredUnits();
+      final values = widget.product == null
+          ? const <String, String>{}
+          : await widget.repository.customFieldValues(widget.product!.id);
+      if (!mounted) return;
+      for (final field in fields) {
+        _customControllers[field.id] =
+            TextEditingController(text: values[field.id] ?? '');
+      }
+      setState(() {
+        _customFields = fields;
+        _configuredUnits = units;
+        if (!_configuredUnits.contains(_unit)) {
+          _configuredUnits = [..._configuredUnits, _unit];
+        }
+      });
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(
+                'Les options personnalisées ne sont pas disponibles : $error')));
+      }
+    }
   }
 
   @override
   void dispose() {
     for (final c in [
-      _sku,
       _barcode,
       _name,
       _purchase,
@@ -67,6 +99,9 @@ class _ProductFormState extends State<ProductForm> {
       _description
     ]) {
       c.dispose();
+    }
+    for (final controller in _customControllers.values) {
+      controller.dispose();
     }
     super.dispose();
   }
@@ -83,7 +118,7 @@ class _ProductFormState extends State<ProductForm> {
       await SessionScope.of(context)?.check('products.manage');
       await widget.repository.save(
           id: widget.product?.id,
-          sku: _sku.text,
+          sku: widget.product?.sku ?? '',
           barcode: _barcode.text,
           name: _name.text,
           categoryId: _categoryId,
@@ -95,7 +130,11 @@ class _ProductFormState extends State<ProductForm> {
             professional: parseDecimal(_professional.text),
           ),
           minStock: _number(_minStock),
-          description: _description.text);
+          description: _description.text,
+          customFields: {
+            for (final field in _customFields)
+              field.id: _customControllers[field.id]?.text ?? '',
+          });
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (mounted) {
@@ -116,11 +155,26 @@ class _ProductFormState extends State<ProductForm> {
               key: _formKey,
               child: SingleChildScrollView(
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
-                TextFormField(
-                    controller: _sku,
-                    decoration:
-                        const InputDecoration(labelText: 'Référence / SKU *'),
-                    validator: _required),
+                Card.outlined(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Codes produit automatiques'),
+                        const SizedBox(height: 4),
+                        if (widget.product == null)
+                          const Text(
+                              'La référence sera créée automatiquement. Le code-barres peut être saisi ou scanné; s’il est vide, QSM en attribue un.')
+                        else ...[
+                          SelectableText('Référence : ${widget.product!.sku}'),
+                          const Text(
+                              'La référence est gérée automatiquement. Le code-barres peut être modifié ci-dessous.'),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 12),
                 TextFormField(
                     controller: _name,
@@ -132,11 +186,15 @@ class _ProductFormState extends State<ProductForm> {
                     controller: _barcode,
                     decoration: InputDecoration(
                       labelText: 'Code-barres (facultatif)',
+                      helperText:
+                          'Saisir ou scanner le code existant. Vide à la création : QSM en génère un.',
                       suffixIcon: BarcodeScanButton.isSupported
                           ? BarcodeScanButton(
                               onScanned: _saving
                                   ? null
-                                  : (code) => _barcode.text = code,
+                                  : (code) => setState(() {
+                                        _barcode.text = code;
+                                      }),
                             )
                           : null,
                     )),
@@ -148,6 +206,12 @@ class _ProductFormState extends State<ProductForm> {
                     items: [
                       const DropdownMenuItem<String?>(
                           value: null, child: Text('Sans catégorie')),
+                      if (_categoryId != null &&
+                          !widget.categories.any((c) => c['id'] == _categoryId))
+                        DropdownMenuItem<String?>(
+                            value: _categoryId,
+                            child: Text(widget.product?.categoryName ??
+                                'Catégorie archivée')),
                       ...widget.categories.map((c) => DropdownMenuItem<String?>(
                           value: c['id']! as String,
                           child: Text(c['name']! as String,
@@ -160,7 +224,7 @@ class _ProductFormState extends State<ProductForm> {
                     isExpanded: true,
                     decoration:
                         const InputDecoration(labelText: 'Unité de mesure'),
-                    items: {...productUnits, _unit}
+                    items: {..._configuredUnits, _unit}
                         .map((u) => DropdownMenuItem(value: u, child: Text(u)))
                         .toList(),
                     onChanged: (v) => setState(() => _unit = v ?? 'pièce')),
@@ -200,10 +264,12 @@ class _ProductFormState extends State<ProductForm> {
                               helperText: 'Tarif détail'),
                           validator: _validNumber))
                 ]),
-                const SizedBox(height: 12),
-                _optionalPrice('Prix de gros', _wholesale),
-                const SizedBox(height: 12),
-                _optionalPrice('Prix professionnel', _professional),
+                if (!widget.simplified) ...[
+                  const SizedBox(height: 12),
+                  _optionalPrice('Prix de gros', _wholesale),
+                  const SizedBox(height: 12),
+                  _optionalPrice('Prix professionnel', _professional),
+                ],
                 const SizedBox(height: 12),
                 TextFormField(
                     controller: _minStock,
@@ -219,6 +285,19 @@ class _ProductFormState extends State<ProductForm> {
                     maxLines: 2,
                     decoration: const InputDecoration(
                         labelText: 'Description / notes')),
+                for (final field in _customFields) ...[
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _customControllers[field.id],
+                    keyboardType: field.kind == 'number'
+                        ? const TextInputType.numberWithOptions(decimal: true)
+                        : TextInputType.text,
+                    decoration: InputDecoration(
+                      labelText: field.name,
+                      suffixText: field.kind == 'number' ? 'Nombre' : null,
+                    ),
+                  ),
+                ],
               ]))),
         ),
         actions: [

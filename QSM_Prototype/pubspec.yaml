@@ -1,7 +1,7 @@
 name: qsm
 description: Prototype local-first de QUINCAILLERIE STOCK MANAGER
 publish_to: 'none'
-version: 1.13.0+27
+version: 1.14.0+29
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
@@ -35,6 +35,15 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: QsmRoboto
+      fonts:
+        - asset: assets/fonts/roboto-regular.ttf
+          weight: 400
+        - asset: assets/fonts/roboto-bold.ttf
+          weight: 700
   assets:
     - assets/branding/qsm_logo.png
     - assets/branding/qsm_symbol.png
+    - assets/fonts/roboto-regular.ttf
+    - assets/fonts/roboto-bold.ttf

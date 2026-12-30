@@ -16,6 +16,47 @@ String utcNow() => DateTime.now().toUtc().toIso8601String();
 String sha256Text(String value) =>
     sha256.convert(utf8.encode(value)).toString();
 
+Future<String> nextOperationNumber(
+  Transaction txn, {
+  required String prefix,
+  required String table,
+  required String column,
+}) async {
+  const allowedColumns = {
+    'sales_documents': 'document_number',
+    'purchase_orders': 'order_number',
+    'purchase_receipts': 'receipt_number',
+    'sale_returns': 'number',
+  };
+  if (allowedColumns[table] != column ||
+      !RegExp(r'^[A-Z0-9]+$').hasMatch(prefix)) {
+    throw ArgumentError('Format de numérotation invalide.');
+  }
+  final year = DateTime.now().year;
+  final head = '$prefix-$year-';
+  final rows = await txn.query(table,
+      columns: [column], where: '$column LIKE ?', whereArgs: ['$head%']);
+  var greatest = 0;
+  final sequencePattern = RegExp('^${RegExp.escape(head)}([0-9]+)\$');
+  for (final row in rows) {
+    final value = row[column] as String?;
+    final match = value == null ? null : sequencePattern.firstMatch(value);
+    final sequence = int.tryParse(match?.group(1) ?? '');
+    if (sequence != null && sequence > greatest) greatest = sequence;
+  }
+  var next = greatest + 1;
+  while (true) {
+    final candidate = '$head${next.toString().padLeft(6, '0')}';
+    final exists = await txn.query(table,
+        columns: [column],
+        where: '$column = ?',
+        whereArgs: [candidate],
+        limit: 1);
+    if (exists.isEmpty) return candidate;
+    next++;
+  }
+}
+
 Future<String> once(
   Transaction txn,
   String scope,

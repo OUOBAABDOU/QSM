@@ -174,6 +174,25 @@ void main() {
     return connection = AppDatabase.instance.db;
   }
 
+  test('Les ventes à crédit ne sont pas accordées par défaut au caissier',
+      () async {
+    final old = await openDatabaseForTest(version: 34);
+    await old.insert('qsm_role_permissions', {
+      'role_id': 'CASHIER',
+      'permission_code': 'sales.credit',
+    });
+    await old.close();
+    connection = null;
+
+    final upgraded = await openDatabaseForTest();
+    final cashier = await upgraded.query('qsm_role_permissions',
+        where: "role_id = 'CASHIER' AND permission_code = 'sales.credit'");
+    final manager = await upgraded.query('qsm_role_permissions',
+        where: "role_id = 'MANAGER' AND permission_code = 'sales.credit'");
+    expect(cashier, isEmpty);
+    expect(manager, isNotEmpty);
+  });
+
   test('Le même stock de départ est repris une seule fois', () async {
     final db = await openDatabaseForTest();
     final session = await _pairedOwner(db);
@@ -428,7 +447,7 @@ void main() {
     expect(await db.query('qsm_starting_stock'), isEmpty);
   });
 
-  for (final version in [1, 2, 18, 19, 20, 21, 26, 29]) {
+  for (final version in [1, 2, 18, 19, 20, 21, 26, 29, 31]) {
     test('Migration additive depuis la base v$version', () async {
       final db = await openDatabaseForTest(version: version);
       final productId = await _addProduct('QSM-MIG', 'Produit à conserver');
@@ -464,13 +483,39 @@ void main() {
         'professional_price': null,
         if (version < 22) 'server_id': null,
       });
-      expect(await upgraded.query('categories', orderBy: 'id'), categories);
+      const categoryPrefixes = {
+        'Ciment et liants': 'CIM',
+        'Fer et acier': 'FER',
+        'Plomberie': 'PLB',
+        'Électricité': 'ELEC',
+        'Outillage': 'OUT',
+        'Peinture': 'PEINT',
+        'Divers': 'DIV',
+      };
+      expect(
+        await upgraded.query('categories', orderBy: 'id'),
+        categories
+            .map((row) => {
+                  ...row,
+                  'active': 1,
+                  'sku_prefix': categoryPrefixes[row['name']],
+                })
+            .toList(),
+      );
       expect(await upgraded.rawQuery('PRAGMA foreign_key_check'), isEmpty);
       expect(await upgraded.query('purchase_orders'), isEmpty);
       expect(await StockRepository().locations(), hasLength(2));
       expect(await StockRepository().balance(productId, _store),
           version >= 2 ? 11 : 0);
       expect(await upgraded.query('sale_stock_reservations'), isEmpty);
+      expect(
+          await upgraded.rawQuery(
+              "SELECT name FROM pragma_table_info('sales_document_lines') WHERE name = 'unit_cost_at_sale'"),
+          hasLength(1));
+      expect(
+          await upgraded.rawQuery(
+              "SELECT name FROM pragma_table_info('cash_expenses') WHERE name = 'expense_kind'"),
+          hasLength(1));
       if (oldCustomer != null) {
         final customers = await upgraded
             .query('customers', where: 'id = ?', whereArgs: [oldCustomer]);
@@ -616,11 +661,11 @@ void main() {
     await tester.pumpAndSettle();
     await _tap(tester, find.text('Nouvelle commande'));
     await tester.pumpAndSettle();
-    await _enter(tester, 'Référence de commande', 'ACH-VIS');
     await _enter(tester, 'Quantité commandée', '10');
     await _enter(tester, 'Coût unitaire', '45,75');
     await _tap(tester, find.text('Enregistrer'));
-    final order = find.widgetWithText(ListTile, 'ACH-VIS');
+    final orderNumber = 'ACH-${DateTime.now().year}-000001';
+    final order = find.widgetWithText(ListTile, orderNumber);
     await _waitFor(tester, order);
     await tester.pumpAndSettle();
 
@@ -630,7 +675,6 @@ void main() {
     await _tap(tester, find.text('Réceptionner'));
     await _waitFor(tester, find.text('Réception de commande'));
     await tester.pumpAndSettle();
-    await _enter(tester, 'Référence de réception', 'BR-VIS');
     await _enter(tester, 'Boîte de vis', '4,5');
     await _tap(tester, find.text('Enregistrer la réception'));
     await _waitFor(
@@ -643,7 +687,8 @@ void main() {
     await _waitFor(tester, find.text('4.5 pièce'));
     await tester.pumpAndSettle();
     await _tap(tester, find.text('Historique'));
-    await _waitFor(tester, find.textContaining('BR-VIS'));
+    await _waitFor(
+        tester, find.textContaining('REC-${DateTime.now().year}-000001'));
     expect(tester.takeException(), isNull);
   });
 }

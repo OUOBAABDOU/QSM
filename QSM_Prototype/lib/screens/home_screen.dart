@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../data/local_backup_repository.dart';
+import '../data/experience_repository.dart';
+import '../data/security_repository.dart';
 import '../data/product_repository.dart';
 import '../data/store_offline_migration.dart';
 import '../imports/import_model.dart';
@@ -15,10 +17,12 @@ import 'advanced_stock_screen.dart';
 import 'cash_screen.dart';
 import 'contacts_screen.dart';
 import 'deliveries_screen.dart';
+import 'local_backup_screen.dart';
 import 'product_label_screen.dart';
 import 'purchase_screen.dart';
 import 'reports_screen.dart';
 import 'sales_screen.dart';
+import 'simple_home.dart';
 import 'sites_screen.dart';
 import 'stock_screen.dart';
 
@@ -49,15 +53,112 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _openingModule = false;
   bool _filterByBarcode = false;
   int _refreshId = 0;
+  int _salesTabIndex = 0;
   String? _error;
+  InterfaceMode _mode = InterfaceMode.simplified;
+  InstallationProfile _profile = const InstallationProfile();
+  QsmSession? _experienceSession;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final session = SessionScope.of(context);
+    if (session != null && session != _experienceSession) {
+      _experienceSession = session;
+      _mode = InterfaceMode.simplified;
+      _profile = const InstallationProfile();
+      _loadExperience(session);
+    }
     if (!_catalogueRequested &&
         (SessionScope.of(context)?.can('products.read') ?? true)) {
       _catalogueRequested = true;
       _refresh();
+    }
+  }
+
+  Future<void> _loadExperience(QsmSession session) async {
+    try {
+      final repo = ExperienceRepository(session);
+      final (mode, profile) = await (repo.mode(), repo.profile()).wait;
+      if (!mounted || _experienceSession != session) return;
+      setState(() {
+        _mode = mode;
+        _profile = profile;
+      });
+    } catch (error) {
+      if (mounted && _experienceSession == session) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
+  Future<void> _changeMode(QsmSession session, InterfaceMode mode) async {
+    try {
+      await ExperienceRepository(session).saveMode(mode);
+      if (mounted) setState(() => _mode = mode);
+    } catch (error) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+    }
+  }
+
+  Future<void> _editOwnProfile(QsmSession session) async {
+    final controller = TextEditingController(text: session.displayName);
+    final formKey = GlobalKey<FormState>();
+    try {
+      final name = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Mon profil'),
+          content: Form(
+            key: formKey,
+            child: TextFormField(
+              controller: controller,
+              autofocus: true,
+              maxLength: 80,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(labelText: 'Nom affiché'),
+              validator: (value) => value == null || value.trim().isEmpty
+                  ? 'Saisis ton nom.'
+                  : null,
+              onFieldSubmitted: (_) {
+                if (formKey.currentState!.validate()) {
+                  Navigator.pop(dialogContext, controller.text.trim());
+                }
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Annuler')),
+            FilledButton(
+              onPressed: () {
+                if (formKey.currentState!.validate()) {
+                  Navigator.pop(dialogContext, controller.text.trim());
+                }
+              },
+              child: const Text('Enregistrer'),
+            ),
+          ],
+        ),
+      );
+      if (name == null) return;
+      await session.repository.updateOwnDisplayName(session, name);
+      if (mounted) {
+        setState(() {});
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Nom du profil mis à jour.')));
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    } finally {
+      controller.dispose();
     }
   }
 
@@ -99,8 +200,11 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _newProduct() async {
     final saved = await showDialog<bool>(
         context: context,
-        builder: (_) =>
-            ProductForm(repository: _repo, categories: _categories));
+        builder: (_) => ProductForm(
+            repository: _repo,
+            categories: _categories,
+            simplified: SessionScope.of(context) != null &&
+                _mode == InterfaceMode.simplified));
     if (saved == true) _refresh();
   }
 
@@ -108,7 +212,11 @@ class _HomeScreenState extends State<HomeScreen> {
     final saved = await showDialog<bool>(
         context: context,
         builder: (_) => ProductForm(
-            repository: _repo, categories: _categories, product: product));
+            repository: _repo,
+            categories: _categories,
+            product: product,
+            simplified: SessionScope.of(context) != null &&
+                _mode == InterfaceMode.simplified));
     if (saved == true) _refresh();
   }
 
@@ -187,6 +295,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final session = SessionScope.of(context);
+    final simplified = session != null && _mode == InterfaceMode.simplified;
     final narrow =
         MediaQuery.sizeOf(context).width < AdaptiveScaffold.railBreakpoint;
     bool can(String permission) => session?.can(permission) ?? true;
@@ -218,13 +327,30 @@ class _HomeScreenState extends State<HomeScreen> {
         );
 
     final modules = [
-      if (can('stock.read'))
-        module('stock', 'Stocks', Icons.warehouse_outlined,
-            StockScreen(session: session), 'stock.read'),
       if (can('sales.read'))
-        module('sales', 'Ventes', Icons.point_of_sale, const SalesScreen(),
+        module(
+            'sales',
+            'Ventes',
+            Icons.point_of_sale,
+            SalesScreen(
+              simplified: simplified,
+              initialTabIndex: _salesTabIndex,
+              onTabChanged: (index) => _salesTabIndex = index,
+            ),
             'sales.read'),
-      if (can('deliveries.manage'))
+      if (can('stock.read'))
+        module(
+            'stock',
+            'Stocks',
+            Icons.warehouse_outlined,
+            StockScreen(session: session, simplified: simplified),
+            'stock.read'),
+      if (session != null && can('reports.read'))
+        module('reports', 'Rapports', Icons.bar_chart,
+            ReportsScreen(session: session), 'reports.read'),
+      if (!simplified &&
+          can('deliveries.manage') &&
+          _profile.enabledModules.contains('deliveries'))
         module('deliveries', 'Livraisons', Icons.local_shipping_outlined,
             const DeliveriesScreen(), 'deliveries.manage'),
       if (can('cash.manage'))
@@ -232,20 +358,26 @@ class _HomeScreenState extends State<HomeScreen> {
             'cash.manage'),
       if (can('purchases.manage'))
         module('purchases', 'Achats', Icons.shopping_cart_outlined,
-            const PurchaseScreen(), 'purchases.manage'),
-      if (can('sites.manage'))
+            PurchaseScreen(simplified: simplified), 'purchases.manage'),
+      if (!simplified &&
+          can('sites.manage') &&
+          _profile.enabledModules.contains('sites'))
         module('sites', 'Chantiers', Icons.construction_outlined,
             const SitesScreen(), 'sites.manage'),
-      if (session != null && can('stock.read'))
+      if (!simplified &&
+          session != null &&
+          can('stock.read') &&
+          _profile.enabledModules.contains('advanced-stock'))
         module('advanced-stock', 'Stocks avancés', Icons.inventory_outlined,
             AdvancedStockScreen(session: session), 'stock.read'),
-      if (session != null && (can('contacts.manage') || can('customers.manage')))
-        module('contacts', 'Contacts', Icons.contacts_outlined,
+      if (session != null &&
+          (can('contacts.manage') || can('customers.manage')))
+        module(
+            'contacts',
+            'Contacts',
+            Icons.contacts_outlined,
             ContactsScreen(session: session),
             can('contacts.manage') ? 'contacts.manage' : 'customers.manage'),
-      if (session != null && can('reports.read'))
-        module('reports', 'Rapports', Icons.bar_chart,
-            ReportsScreen(session: session), 'reports.read'),
       if (session != null && adminRights.any(can))
         module(
           'admin',
@@ -253,6 +385,7 @@ class _HomeScreenState extends State<HomeScreen> {
           Icons.admin_panel_settings_outlined,
           AdminScreen(
             session: session,
+            advancedAccess: !simplified && _profile.advancedAccess,
             onRestoreBackup: widget.onRestoreBackup,
           ),
           adminRights.firstWhere(can),
@@ -260,7 +393,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
     ];
 
-    Future<void> openModule(String id) async {
+    Future<void> openModule(String id, {bool quick = false}) async {
       if (_openingModule || id == 'home') return;
       final route =
           modules.where((module) => module.destination.id == id).firstOrNull;
@@ -269,9 +402,20 @@ class _HomeScreenState extends State<HomeScreen> {
       try {
         await session?.check(route.permission);
         if (!context.mounted) return;
+        final screen = quick && id == 'sales'
+            ? SalesScreen(
+                startSale: true,
+                simplified: simplified,
+                initialTabIndex: 0,
+                onTabChanged: (index) => _salesTabIndex = index,
+              )
+            : quick && id == 'purchases'
+                ? PurchaseScreen(startOrder: true, simplified: simplified)
+                : route.screen;
         await Navigator.of(context)
-            .push(MaterialPageRoute<void>(builder: (_) => route.screen));
+            .push(MaterialPageRoute<void>(builder: (_) => screen));
         if (context.mounted) await route.onReturn?.call();
+        if (id == 'admin' && session != null) await _loadExperience(session);
       } catch (error) {
         if (context.mounted) {
           ScaffoldMessenger.of(context)
@@ -282,6 +426,59 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
 
+    Future<void> simpleAction(String id) async {
+      if (session == null) return;
+      if (id == 'product') {
+        await session.check('products.manage');
+        if (mounted) await _newProduct();
+      } else if (id == 'day') {
+        await session.repository.requireActive(session);
+        if (context.mounted) {
+          await Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => DailySummaryScreen(
+                session: session, language: _profile.language),
+          ));
+        }
+      } else if (id == 'backup') {
+        await session.check('backup.manage');
+        final restore = widget.onRestoreBackup;
+        if (restore == null) throw StateError('Restauration indisponible.');
+        if (context.mounted) {
+          await Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => LocalBackupScreen(
+                repository: LocalBackupRepository(session), restore: restore),
+          ));
+        }
+      } else if (id == 'units') {
+        await session.check('products.manage');
+        if (context.mounted) {
+          await Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => SimpleUnitsScreen(session: session),
+          ));
+        }
+      } else {
+        await openModule(id, quick: true);
+      }
+    }
+
+    final dashboard = session == null
+        ? const Center(
+            child: Text('Connecte-toi pour voir ton tableau de bord.'))
+        : SimpleHome(
+            session: session,
+            profile: _profile,
+            onAction: (id) async {
+              try {
+                await simpleAction(id);
+              } catch (error) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context)
+                      .showSnackBar(SnackBar(content: Text(error.toString())));
+                }
+              }
+            },
+          );
+
     return AdaptiveScaffold(
       destinations: [
         const QsmDestination(
@@ -290,13 +487,17 @@ class _HomeScreenState extends State<HomeScreen> {
           icon: Icons.home_outlined,
           selectedIcon: Icons.home,
         ),
-        for (final module in modules) module.destination,
+        if (!simplified)
+          for (final module in modules) module.destination,
       ],
       selectedDestinationId: 'home',
       onDestinationSelected: openModule,
       windowsShortcuts: {
         if (canReadProducts)
           const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+              _searchFocus.requestFocus,
+        if (canReadProducts)
+          const SingleActivator(LogicalKeyboardKey.f2):
               _searchFocus.requestFocus,
       },
       title: Row(
@@ -327,7 +528,39 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
       actions: [
-        if (canManageProducts)
+        if (session != null)
+          IconButton(
+            tooltip: 'Modifier mon profil',
+            onPressed: () => _editOwnProfile(session),
+            icon: const Icon(Icons.account_circle_outlined),
+          ),
+        if (session != null)
+          PopupMenuButton<String>(
+            tooltip: 'Mode d’interface',
+            onSelected: (value) {
+              if (value == 'admin') {
+                openModule('admin');
+              } else {
+                _changeMode(session, InterfaceMode.values.byName(value));
+              }
+            },
+            itemBuilder: (_) => [
+              if (_profile.advancedAccess && session.can('settings.manage'))
+                CheckedPopupMenuItem(
+                    value: 'simplified',
+                    checked: _mode == InterfaceMode.simplified,
+                    child: const Text('Mode simplifié')),
+              if (_profile.advancedAccess && session.can('settings.manage'))
+                CheckedPopupMenuItem(
+                    value: 'advanced',
+                    checked: _mode == InterfaceMode.advanced,
+                    child: const Text('Mode avancé')),
+              if (adminRights.any(can))
+                const PopupMenuItem(
+                    value: 'admin', child: Text('Administration')),
+            ],
+          ),
+        if (canManageProducts && !simplified)
           IconButton(
             tooltip: 'Ajouter une catégorie',
             onPressed: _addCategory,
@@ -350,94 +583,136 @@ class _HomeScreenState extends State<HomeScreen> {
       ],
       body: SafeArea(
         top: false,
-        child: LayoutBuilder(builder: (context, constraints) {
-          if (!canReadProducts) {
-            return const Center(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Text('Choisis un module pour commencer.'),
-              ),
-            );
-          }
-          final scrollPage =
-              constraints.maxWidth < AdaptiveScaffold.railBreakpoint ||
-                  constraints.maxHeight < 500 ||
-                  Theme.of(context).platform == TargetPlatform.android;
-          const padding = EdgeInsets.all(20);
-          final children = [
-            Wrap(
-              spacing: 12,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  'Catalogue des produits',
-                  style: Theme.of(context).textTheme.headlineSmall,
-                ),
-                Chip(label: Text('${_products.length} produit(s)')),
-                if (canManageProducts)
-                  FilledButton.icon(
-                    onPressed: _newProduct,
-                    icon: const Icon(Icons.add),
-                    label: const Text('Nouveau produit'),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: SizedBox(
-                width: 460,
-                child: TextField(
-                  controller: _search,
-                  focusNode: _searchFocus,
-                  onChanged: (_) => _refresh(filterByBarcode: false),
-                  decoration: InputDecoration(
-                    prefixIcon: const Icon(Icons.search),
-                    hintText: 'Rechercher par nom, référence ou code-barres',
-                    suffixIcon: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (BarcodeScanButton.isSupported)
-                          BarcodeScanButton(onScanned: (code) {
-                            _search.text = code;
-                            _refresh(filterByBarcode: true);
-                          }),
-                        IconButton(
-                          tooltip: 'Effacer la recherche',
-                          onPressed: () {
-                            _search.clear();
-                            _refresh(filterByBarcode: false);
-                          },
-                          icon: const Icon(Icons.clear),
-                        ),
-                      ],
+        child: simplified
+            ? dashboard
+            : DefaultTabController(
+                initialIndex: session == null ? 1 : 0,
+                length: 2,
+                child: Column(
+                  children: [
+                    Material(
+                      color: Theme.of(context).colorScheme.surface,
+                      child: const TabBar(
+                        tabs: [
+                          Tab(
+                              icon: Icon(Icons.dashboard_outlined),
+                              text: 'Tableau de bord'),
+                          Tab(
+                              icon: Icon(Icons.inventory_2_outlined),
+                              text: 'Catalogue'),
+                        ],
+                      ),
                     ),
-                  ),
+                    Expanded(
+                      child: TabBarView(
+                        children: [
+                          dashboard,
+                          LayoutBuilder(builder: (context, constraints) {
+                            if (!canReadProducts) {
+                              return const Center(
+                                child: Padding(
+                                  padding: EdgeInsets.all(24),
+                                  child:
+                                      Text('Choisis un module pour commencer.'),
+                                ),
+                              );
+                            }
+                            final scrollPage = constraints.maxWidth <
+                                    AdaptiveScaffold.railBreakpoint ||
+                                constraints.maxHeight < 500 ||
+                                Theme.of(context).platform ==
+                                    TargetPlatform.android;
+                            const padding = EdgeInsets.all(20);
+                            final children = [
+                              Wrap(
+                                spacing: 12,
+                                runSpacing: 8,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    'Catalogue des produits',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .headlineSmall,
+                                  ),
+                                  Chip(
+                                      label: Text(
+                                          '${_products.length} produit(s)')),
+                                  if (canManageProducts)
+                                    FilledButton.icon(
+                                      onPressed: _newProduct,
+                                      icon: const Icon(Icons.add),
+                                      label: const Text('Nouveau produit'),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 16),
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: SizedBox(
+                                  width: 460,
+                                  child: TextField(
+                                    controller: _search,
+                                    focusNode: _searchFocus,
+                                    onChanged: (_) =>
+                                        _refresh(filterByBarcode: false),
+                                    decoration: InputDecoration(
+                                      prefixIcon: const Icon(Icons.search),
+                                      hintText:
+                                          'Rechercher par nom, référence ou code-barres',
+                                      suffixIcon: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (BarcodeScanButton.isSupported)
+                                            BarcodeScanButton(
+                                                onScanned: (code) {
+                                              _search.text = code;
+                                              _refresh(filterByBarcode: true);
+                                            }),
+                                          IconButton(
+                                            tooltip: 'Effacer la recherche',
+                                            onPressed: () {
+                                              _search.clear();
+                                              _refresh(filterByBarcode: false);
+                                            },
+                                            icon: const Icon(Icons.clear),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              if (scrollPage)
+                                _catalogueCard(canManageProducts,
+                                    scrollRows: false)
+                              else
+                                Expanded(
+                                  child: _catalogueCard(canManageProducts,
+                                      scrollRows: true),
+                                ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'Prototype local • ${_categories.length} catégorie(s) • Données enregistrées sur cet appareil',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ];
+                            final page = Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: children,
+                            );
+                            return scrollPage
+                                ? SingleChildScrollView(
+                                    padding: padding, child: page)
+                                : Padding(padding: padding, child: page);
+                          }),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ),
-            const SizedBox(height: 12),
-            if (scrollPage)
-              _catalogueCard(canManageProducts, scrollRows: false)
-            else
-              Expanded(
-                child: _catalogueCard(canManageProducts, scrollRows: true),
-              ),
-            const SizedBox(height: 8),
-            Text(
-              'Prototype local • ${_categories.length} catégorie(s) • Données enregistrées sur cet appareil',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ];
-          final page = Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: children,
-          );
-          return scrollPage
-              ? SingleChildScrollView(padding: padding, child: page)
-              : Padding(padding: padding, child: page);
-        }),
       ),
     );
   }

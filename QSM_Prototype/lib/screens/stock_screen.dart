@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../data/security_repository.dart';
+import '../data/product_repository.dart';
 import '../data/stock_repository.dart';
 import '../data/store_sync_repository.dart';
+import '../core/theme/qsm_colors.dart';
 import '../models/stock_movement.dart';
+import '../widgets/product_form.dart';
 import '../widgets/save_dialog.dart';
 import '../widgets/store_sync_panel.dart';
 
@@ -25,9 +28,10 @@ enum _Movement {
 }
 
 class StockScreen extends StatefulWidget {
-  const StockScreen({super.key, this.session});
+  const StockScreen({super.key, this.session, this.simplified = false});
 
   final QsmSession? session;
+  final bool simplified;
 
   @override
   State<StockScreen> createState() => _StockScreenState();
@@ -79,6 +83,31 @@ class _StockScreenState extends State<StockScreen> {
     setState(() {
       _data = data;
     });
+  }
+
+  Future<void> _addProduct() async {
+    final session = widget.session;
+    if (session == null) return;
+    try {
+      await session.check('products.manage');
+      final products = ProductRepository();
+      final categories = await products.categories();
+      if (!mounted) return;
+      final saved = await showDialog<bool>(
+        context: context,
+        builder: (_) => ProductForm(
+          repository: products,
+          categories: categories,
+          simplified: widget.simplified,
+        ),
+      );
+      if (saved == true) _reload();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
   }
 
   Future<void> _record(_Movement movement, _StockData data) async {
@@ -216,6 +245,13 @@ class _StockScreenState extends State<StockScreen> {
             appBar: AppBar(
               title: const Text('Gestion des stocks'),
               actions: [
+                if (widget.session?.can('products.manage') ?? false)
+                  if (MediaQuery.sizeOf(context).width >= 800)
+                    TextButton.icon(
+                      onPressed: _addProduct,
+                      icon: const Icon(Icons.add_box_outlined),
+                      label: const Text('Ajouter un produit'),
+                    ),
                 PopupMenuButton<_Movement>(
                   enabled: data != null &&
                       data.products.isNotEmpty &&
@@ -223,6 +259,8 @@ class _StockScreenState extends State<StockScreen> {
                   tooltip: 'Nouveau mouvement',
                   onSelected: (movement) => _record(movement, data!),
                   itemBuilder: (_) => _Movement.values
+                      .where((movement) =>
+                          !widget.simplified || movement != _Movement.transfer)
                       .map((movement) => PopupMenuItem(
                             value: movement,
                             enabled: movement != _Movement.transfer ||
@@ -230,15 +268,17 @@ class _StockScreenState extends State<StockScreen> {
                             child: Text(movement.label),
                           ))
                       .toList(),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 16),
-                    child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        spacing: 6,
-                        children: [
-                          Icon(Icons.add),
-                          Text('Nouveau mouvement'),
-                        ]),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: MediaQuery.sizeOf(context).width >= 800
+                        ? const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            spacing: 6,
+                            children: [
+                                Icon(Icons.add),
+                                Text('Nouveau mouvement'),
+                              ])
+                        : const Icon(Icons.add),
                   ),
                 ),
               ],
@@ -251,11 +291,11 @@ class _StockScreenState extends State<StockScreen> {
                 : data == null
                     ? const Center(child: CircularProgressIndicator())
                     : Column(children: [
-                        if (data.sync case final status?)
+                        if (!widget.simplified && data.sync != null)
                           Padding(
                               padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
                               child: StoreSyncPanel(
-                                  status: status,
+                                  status: data.sync!,
                                   repository: _sync!,
                                   reload: _reload)),
                         Expanded(
@@ -264,6 +304,14 @@ class _StockScreenState extends State<StockScreen> {
                           _history(data)
                         ])),
                       ]),
+            floatingActionButton: MediaQuery.sizeOf(context).width < 800 &&
+                    (widget.session?.can('products.manage') ?? false)
+                ? FloatingActionButton.extended(
+                    onPressed: _addProduct,
+                    icon: const Icon(Icons.add_box_outlined),
+                    label: const Text('Ajouter un produit'),
+                  )
+                : null,
           );
         },
       ),
@@ -287,12 +335,16 @@ class _StockScreenState extends State<StockScreen> {
           final reserved = quantityText(row['reserved_quantity'] as num);
           final available = quantityText(row['available_quantity'] as num);
           final minimum = quantityText(row['min_stock'] as num);
-          return ListTile(
-            title: Text("${row['sku']} · ${row['name']}"),
-            subtitle: Text(
-              "${row['location_name']}\n"
-              'Physique $physical $unit · Réservé $reserved · Disponible $available\n'
-              'Seuil $minimum${_belowMinimum(row) ? ' · Stock bas' : ''}',
+          return Card(
+            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: ListTile(
+              title: Text("${row['sku']} · ${row['name']}"),
+              subtitle: Text(
+                "${row['location_name']}\n"
+                '${widget.simplified ? 'Disponible $available $unit' : 'Physique $physical $unit · Réservé $reserved · Disponible $available'}\n'
+                'Seuil $minimum',
+              ),
+              trailing: _stockStatus(row),
             ),
           );
         },
@@ -300,23 +352,22 @@ class _StockScreenState extends State<StockScreen> {
     });
   }
 
-  bool _belowMinimum(Map<String, Object?> row) =>
-      (row['available_quantity'] as num) <= (row['min_stock'] as num);
-
   Widget _balanceTable(List<Map<String, Object?>> rows) {
     return SingleChildScrollView(
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: DataTable(
-          columns: const [
-            DataColumn(label: Text('Référence')),
-            DataColumn(label: Text('Produit')),
-            DataColumn(label: Text('Emplacement')),
-            DataColumn(label: Text('Physique'), numeric: true),
-            DataColumn(label: Text('Réservé'), numeric: true),
-            DataColumn(label: Text('Disponible'), numeric: true),
-            DataColumn(label: Text('Seuil'), numeric: true),
-            DataColumn(label: Text('Alerte')),
+          columns: [
+            const DataColumn(label: Text('Référence')),
+            const DataColumn(label: Text('Produit')),
+            const DataColumn(label: Text('Emplacement')),
+            if (!widget.simplified)
+              const DataColumn(label: Text('Physique'), numeric: true),
+            if (!widget.simplified)
+              const DataColumn(label: Text('Réservé'), numeric: true),
+            const DataColumn(label: Text('Disponible'), numeric: true),
+            const DataColumn(label: Text('Seuil'), numeric: true),
+            const DataColumn(label: Text('Alerte')),
           ],
           rows: rows.map((row) {
             final quantity = row['quantity'] as num;
@@ -325,14 +376,40 @@ class _StockScreenState extends State<StockScreen> {
               DataCell(Text(row['sku'] as String)),
               DataCell(Text(row['name'] as String)),
               DataCell(Text(row['location_name'] as String)),
-              DataCell(Text("${quantityText(quantity)} ${row['unit']}")),
-              DataCell(Text(quantityText(row['reserved_quantity'] as num))),
+              if (!widget.simplified)
+                DataCell(Text("${quantityText(quantity)} ${row['unit']}")),
+              if (!widget.simplified)
+                DataCell(Text(quantityText(row['reserved_quantity'] as num))),
               DataCell(Text(quantityText(row['available_quantity'] as num))),
               DataCell(Text(quantityText(minimum))),
-              DataCell(Text(_belowMinimum(row) ? 'Stock bas' : 'OK')),
+              DataCell(_stockStatus(row)),
             ]);
           }).toList(),
         ),
+      ),
+    );
+  }
+
+  Widget _stockStatus(Map<String, Object?> row) {
+    final available = row['available_quantity'] as num;
+    final minimum = row['min_stock'] as num;
+    final (label, tone) = available <= 0
+        ? ('Rupture', QsmTone.danger)
+        : available <= minimum
+            ? ('Stock faible', QsmTone.warning)
+            : ('En stock', QsmTone.success);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: tone.background,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: tone.foreground,
+              fontWeight: FontWeight.w700,
+            ),
       ),
     );
   }

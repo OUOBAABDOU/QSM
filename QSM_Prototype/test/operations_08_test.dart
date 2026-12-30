@@ -387,7 +387,7 @@ void main() {
     await tester.pumpAndSettle();
     await _tap(tester, find.text('Nouvelle vente'));
     await tester.pumpAndSettle();
-    await _type(tester, 'Numéro du document', 'VTE-ECRAN');
+    final saleNumber = 'VTE-${DateTime.now().year}-000001';
 
     double suggestedPrice() => double.parse(tester
         .widget<TextField>(find.descendant(
@@ -416,7 +416,7 @@ void main() {
     expect(suggestedPrice(), 19);
     await _type(tester, 'Prix unitaire', '15,50');
     await _tap(tester, find.text('Enregistrer'));
-    final sale = find.widgetWithText(ListTile, 'VTE-ECRAN');
+    final sale = find.widgetWithText(ListTile, saleNumber);
     await _ready(tester, sale);
     await tester.pumpAndSettle();
     await _tap(tester, sale);
@@ -485,7 +485,7 @@ void main() {
     await tester.pumpAndSettle();
     await _tap(tester, find.text('Paiement libre').hitTestable());
     await tester.pumpAndSettle();
-    await _tap(tester, find.text('VTE-ECRAN · reste 15,50').hitTestable());
+    await _tap(tester, find.text('$saleNumber · reste 15,50').hitTestable());
     await tester.pumpAndSettle();
     await _type(tester, 'Montant encaissé', '15,50');
     await _tap(tester, find.text('Enregistrer'));

@@ -5,6 +5,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../imports/import_model.dart';
 import 'cash_database_migration.dart';
+import 'category_sku_prefix_migration.dart';
 import 'contacts_migration.dart';
 import 'delivery_database_migration.dart';
 import 'local_backup_repository.dart';
@@ -12,6 +13,7 @@ import 'local_documents_migration.dart';
 import 'mobile_store_migration.dart';
 import 'operations_migrations.dart';
 import 'product_units_migration.dart';
+import 'activity_configuration_migration.dart';
 import 'purchase_database_migration.dart';
 import 'sales_database_migration.dart';
 import 'security_migration.dart';
@@ -22,11 +24,12 @@ import 'store_device_migration.dart';
 import 'store_offline_migration.dart';
 import 'store_sync_migration.dart';
 import 'supplier_billing_migration.dart';
+import 'usage_policy_migration.dart';
 
 class AppDatabase {
   AppDatabase._();
   static final AppDatabase instance = AppDatabase._();
-  static const schemaVersion = 31;
+  static const schemaVersion = 35;
   Database? _db;
 
   bool get isOpen => _db?.isOpen ?? false;
@@ -49,7 +52,12 @@ class AppDatabase {
       databaseFactory = databaseFactoryFfi;
     }
     final dir = await getApplicationDocumentsDirectory();
-    final dbPath = p.join(dir.path, 'qsm', 'qsm_local.db');
+    const demoRun = String.fromEnvironment('QSM_DEMO_RUN');
+    if (demoRun.isNotEmpty && !RegExp(r'^\d{8}_\d{2}$').hasMatch(demoRun)) {
+      throw ArgumentError('Identifiant de démonstration invalide.');
+    }
+    final folder = demoRun.isEmpty ? 'qsm' : 'qsm_demo_$demoRun';
+    final dbPath = p.join(dir.path, folder, 'qsm_local.db');
     await Directory(p.dirname(dbPath)).create(recursive: true);
     _db = await openDatabase(
       dbPath,
@@ -204,6 +212,25 @@ class AppDatabase {
     }
     if (oldVersion < 31 && newVersion >= 31) {
       await migrateMobileJoinRequests(db);
+    }
+    if (oldVersion < 32 && newVersion >= 32) {
+      await db.execute('''
+        ALTER TABLE sales_document_lines ADD COLUMN unit_cost_at_sale REAL
+        CHECK(unit_cost_at_sale IS NULL OR unit_cost_at_sale > 0)
+      ''');
+      await db.execute('''
+        ALTER TABLE cash_expenses ADD COLUMN expense_kind TEXT NOT NULL
+        DEFAULT 'business' CHECK(expense_kind IN ('business', 'personal'))
+      ''');
+    }
+    if (oldVersion < 33 && newVersion >= 33) {
+      await migrateActivityConfiguration(db);
+    }
+    if (oldVersion < 34 && newVersion >= 34) {
+      await migrateToV34(db);
+    }
+    if (oldVersion < 35 && newVersion >= 35) {
+      await migrateUsagePolicyV35(db);
     }
   }
 

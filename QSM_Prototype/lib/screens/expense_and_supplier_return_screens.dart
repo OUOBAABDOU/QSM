@@ -40,6 +40,7 @@ class ExpensesScreen extends StatelessWidget {
               title: Text(row['description'] as String),
               subtitle: Text([
                 row['category'],
+                if (row['expense_kind'] == 'personal') 'Personnel',
                 _statuses[row['status']],
                 row['receipt_reference'],
                 row['decision_note']
@@ -69,16 +70,27 @@ class ExpensesScreen extends StatelessWidget {
 
   Future<void> _submit(BuildContext context, VoidCallback reload) async {
     var amount = 0, category = '', description = '', receipt = '';
+    var personal = false;
     final key = const Uuid().v4();
     if (await workflowForm(context, 'Déclarer une dépense', [
       workflowMoney('Montant', (value) => amount = value, positive: true),
+      DropdownButtonFormField<bool>(
+        initialValue: false,
+        decoration: const InputDecoration(labelText: 'Type de dépense'),
+        items: const [
+          DropdownMenuItem(value: false, child: Text('Activité')),
+          DropdownMenuItem(
+              value: true, child: Text('Personnel du propriétaire')),
+        ],
+        onChanged: (value) => personal = value ?? false,
+      ),
       workflowText('Catégorie', (value) => category = value, required: true),
       workflowText('Description', (value) => description = value,
           required: true),
       workflowText('Référence du justificatif', (value) => receipt = value),
     ], () async {
       await repository.submit(cashSession, amount, category, description, key,
-          receipt: nonEmpty(receipt));
+          receipt: nonEmpty(receipt), personal: personal);
     })) reload();
   }
 

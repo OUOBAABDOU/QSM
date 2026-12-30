@@ -110,7 +110,7 @@ class PurchaseRepository {
   }
 
   Future<String> createPurchaseOrder({
-    required String orderNumber,
+    String? orderNumber,
     required String supplierId,
     required List<PurchaseLineInput> lines,
     String? expectedDate,
@@ -119,9 +119,8 @@ class PurchaseRepository {
     QsmSession? actor,
     String? operationKey,
   }) async {
-    if (orderNumber.trim().isEmpty || lines.isEmpty) {
-      throw ArgumentError(
-          'La référence et au moins une ligne sont obligatoires.');
+    if (lines.isEmpty) {
+      throw ArgumentError('Au moins une ligne de commande est obligatoire.');
     }
     if (lines.map((line) => line.productId).toSet().length != lines.length) {
       throw ArgumentError('Chaque produit doit figurer sur une seule ligne.');
@@ -158,6 +157,20 @@ class PurchaseRepository {
               ])
           .toList()
     ], (txn) async {
+      final effectiveOrderNumber = orderNumber?.trim().isNotEmpty == true
+          ? orderNumber!.trim()
+          : await nextOperationNumber(txn,
+              prefix: 'ACH', table: 'purchase_orders', column: 'order_number');
+      final duplicate = await txn.query(
+        'purchase_orders',
+        columns: ['id'],
+        where: 'order_number = ?',
+        whereArgs: [effectiveOrderNumber],
+        limit: 1,
+      );
+      if (duplicate.isNotEmpty) {
+        throw StateError('Cette référence de commande existe déjà.');
+      }
       final supplier = await txn.query(
         'suppliers',
         columns: ['id', 'code', 'name'],
@@ -170,7 +183,7 @@ class PurchaseRepository {
 
       final order = <String, Object?>{
         'id': orderId,
-        'order_number': orderNumber.trim(),
+        'order_number': effectiveOrderNumber,
         'supplier_id': supplierId,
         'order_date': now,
         'expected_date': expectedDate,
@@ -213,7 +226,7 @@ class PurchaseRepository {
         await txn.insert('purchase_order_lines', line);
       }
       await recordPurchaseEvent(txn, 'PURCHASE_ORDER', orderId, 'CREATED',
-          details: orderNumber.trim(), actorId: actor?.userId);
+          details: effectiveOrderNumber, actorId: actor?.userId);
       await actor?.audit(
           txn, 'PURCHASE_ORDER_CREATED', 'purchase_order', orderId);
       return orderId;
@@ -244,9 +257,9 @@ class PurchaseRepository {
 
   Future<({List<MobileRow> submissions, String? issue})> sharedStatus() =>
       db.transaction((txn) async {
-        final source = (await txn.query('qsm_starting_stock',
-                where: 'singleton = 1'))
-            .singleOrNull;
+        final source =
+            (await txn.query('qsm_starting_stock', where: 'singleton = 1'))
+                .singleOrNull;
         final error = source?['feed_error'] as String?;
         final submissions = await txn.rawQuery('''
           SELECT o.reference, o.kind, o.state, o.review_reason
@@ -274,7 +287,7 @@ class PurchaseRepository {
   /// Tout est validé et écrit dans une seule transaction SQLite.
   Future<String> receivePurchase({
     required String purchaseOrderId,
-    required String receiptNumber,
+    String? receiptNumber,
     required String locationId,
     required Map<String, double> quantities,
     bool quantitiesInOrderUnits = false,
@@ -285,8 +298,8 @@ class PurchaseRepository {
     QsmSession? actor,
     String? operationKey,
   }) async {
-    if (receiptNumber.trim().isEmpty || quantities.isEmpty) {
-      throw ArgumentError('Référence de réception et quantités obligatoires.');
+    if (quantities.isEmpty) {
+      throw ArgumentError('Indique au moins une quantité réceptionnée.');
     }
     if (quantities.values.any((q) => !q.isFinite || q <= 0)) {
       throw ArgumentError(
@@ -307,6 +320,12 @@ class PurchaseRepository {
       lotIds,
       if (quantitiesInOrderUnits) true,
     ], (txn) async {
+      final effectiveReceiptNumber = receiptNumber?.trim().isNotEmpty == true
+          ? receiptNumber!.trim()
+          : await nextOperationNumber(txn,
+              prefix: 'REC',
+              table: 'purchase_receipts',
+              column: 'receipt_number');
       final scope = await MobileStoreScope.of(txn);
       final shared = scope != MobileStoreScope.standalone;
       final receipt = await PurchaseReceipt.prepare(txn,
@@ -329,7 +348,7 @@ class PurchaseRepository {
           txn,
           receipt,
           id: receiptId,
-          reference: receiptNumber.trim(),
+          reference: effectiveReceiptNumber,
           date: now,
           note: note,
           receivedBy: receivedBy,
@@ -340,7 +359,7 @@ class PurchaseRepository {
       }
       await receipt.post(txn,
           id: receiptId,
-          reference: receiptNumber.trim(),
+          reference: effectiveReceiptNumber,
           date: now,
           note: note,
           receivedBy: receivedBy,
@@ -350,15 +369,15 @@ class PurchaseRepository {
       await actor?.audit(txn, 'GOODS_RECEIVED', 'purchase_receipt', receiptId);
       await StoreOperationQueue.recordReceipt(txn,
           id: receiptId,
-          reference: receiptNumber,
+          reference: effectiveReceiptNumber,
           fromPurchase: true,
           actorId: actor?.userId ?? receivedBy);
       return receiptId;
     });
   }
 
-  Future<void> _share(Transaction txn, MobileStoreScope scope, QsmSession? actor,
-      MobileRow operation) async {
+  Future<void> _share(Transaction txn, MobileStoreScope scope,
+      QsmSession? actor, MobileRow operation) async {
     if (actor == null) {
       throw StateError('Connecte-toi à QSM pour partager cet achat.');
     }

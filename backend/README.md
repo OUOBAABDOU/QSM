@@ -20,6 +20,14 @@ docker compose up -d --wait db
 
 La commande `app.seed` crée le magasin, son emplacement et sa première caisse. Elle demande un mot de passe de compte QSM. Pour un autre compte, ajoute `--role CASHIER` ou `--role STOCK_KEEPER`. La documentation interactive de l’API est disponible à [127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
 
+Les connexions sont limitées par adresse cliente et par mode sur une fenêtre d’une minute. La limite est partagée entre les instances via PostgreSQL. Un dépassement renvoie HTTP 429 avec `Retry-After`. Derrière un proxy, configure les adresses de proxy de confiance d’Uvicorn avec `--forwarded-allow-ips` et limite l’accès direct au serveur. Utilise HTTPS pour les connexions hors du poste local.
+
+Le propriétaire connecté peut fermer les autres sessions avec `POST /api/v1/auth/logout-others`. Sa session courante reste active. Une déconnexion normale ferme uniquement le jeton fourni.
+
+## Signature Android de distribution
+
+Pour une compilation release, configure les variables d’environnement `QSM_KEYSTORE_PATH`, `QSM_KEYSTORE_PASSWORD`, `QSM_KEY_ALIAS` et `QSM_KEY_PASSWORD`. Le chemin doit désigner le magasin de clés de distribution. Conserve les secrets dans le gestionnaire de secrets de la chaîne de livraison. Les tâches release échouent si la signature est absente.
+
 ## Préparer le test des dix sacs
 
 1. Connecte-toi via `POST /api/v1/auth/login` et renseigne le jeton dans **Authorize**.

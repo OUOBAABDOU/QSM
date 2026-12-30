@@ -1,24 +1,40 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../data/money.dart';
 import '../models/commercial_document.dart';
 
-Future<Uint8List> buildCommercialDocumentPdf(CommercialDocument snapshot) {
+Future<Uint8List> buildCommercialDocumentPdf(
+    CommercialDocument snapshot) async {
+  final regularFont =
+      pw.Font.ttf(await rootBundle.load('assets/fonts/roboto-regular.ttf'));
+  final boldFont =
+      pw.Font.ttf(await rootBundle.load('assets/fonts/roboto-bold.ttf'));
   final file = pw.Document(
     title: '${snapshot.kind.title} ${snapshot.number}',
     author: snapshot.issuer.name,
     creator: 'QSM',
+    theme: pw.ThemeData.withFont(base: regularFont, bold: boldFont),
   );
   final accent = PdfColor.fromHex('#174a72');
   final muted = PdfColor.fromHex('#4c6476');
   final heading =
       pw.TextStyle(color: accent, fontSize: 20, fontWeight: pw.FontWeight.bold);
   final label = pw.TextStyle(color: muted, fontSize: 9);
-  final bold = pw.TextStyle(fontWeight: pw.FontWeight.bold);
+  const bold = pw.TextStyle(fontWeight: pw.FontWeight.bold);
   final columns = snapshot.columns.length;
+  pw.ImageProvider? logo;
+  if (snapshot.issuer.logoBase64.isNotEmpty) {
+    try {
+      logo = pw.MemoryImage(base64Decode(snapshot.issuer.logoBase64));
+    } on FormatException {
+      logo = null;
+    }
+  }
 
   file.addPage(pw.MultiPage(
     pageFormat: PdfPageFormat.a4,
@@ -32,13 +48,33 @@ Future<Uint8List> buildCommercialDocumentPdf(CommercialDocument snapshot) {
       ]),
     ]),
     build: (context) => [
-      pw.Text(_pdfText(snapshot.issuer.name), style: heading),
-      if (snapshot.issuer.address.isNotEmpty)
-        pw.Text(_pdfText(snapshot.issuer.address)),
-      if (snapshot.issuer.phone.isNotEmpty)
-        pw.Text(_pdfText(snapshot.issuer.phone)),
-      if (snapshot.issuer.taxId.isNotEmpty)
-        pw.Text('IFU ${_pdfText(snapshot.issuer.taxId)}'),
+      pw.Row(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
+        if (logo != null)
+          pw.Padding(
+            padding: const pw.EdgeInsets.only(right: 12),
+            child: pw.Container(
+              width: 58,
+              height: 58,
+              child: pw.Image(logo, fit: pw.BoxFit.contain),
+            ),
+          ),
+        pw.Expanded(
+          child: pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              pw.Text(_pdfText(snapshot.issuer.name), style: heading),
+              if (snapshot.issuer.address.isNotEmpty)
+                pw.Text(_pdfText(snapshot.issuer.address)),
+              if (snapshot.issuer.phone.isNotEmpty)
+                pw.Text(_pdfText(snapshot.issuer.phone)),
+              if (snapshot.issuer.email.isNotEmpty)
+                pw.Text(_pdfText(snapshot.issuer.email)),
+              if (snapshot.issuer.taxId.isNotEmpty)
+                pw.Text('IFU ${_pdfText(snapshot.issuer.taxId)}'),
+            ],
+          ),
+        ),
+      ]),
       pw.SizedBox(height: 22),
       pw.Text('${snapshot.kind.title} ${snapshot.number}', style: heading),
       pw.SizedBox(height: 4),
@@ -67,7 +103,7 @@ Future<Uint8List> buildCommercialDocumentPdf(CommercialDocument snapshot) {
             for (var i = 1; i < columns; i++) i: const pw.FlexColumnWidth(),
           },
           headerDecoration: pw.BoxDecoration(color: accent),
-          headerStyle: pw.TextStyle(
+          headerStyle: const pw.TextStyle(
               color: PdfColors.white,
               fontWeight: pw.FontWeight.bold,
               fontSize: 9),

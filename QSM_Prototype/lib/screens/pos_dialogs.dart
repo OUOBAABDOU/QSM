@@ -4,23 +4,66 @@ import 'package:uuid/uuid.dart';
 import '../data/money.dart';
 import '../data/mobile_store_scope.dart';
 import '../data/pos_repository.dart';
+import '../data/cash_repository.dart';
 import '../widgets/save_dialog.dart';
 import '../widgets/workflow_widgets.dart';
 
 class PosDialogs {
-  PosDialogs(this.repository);
+  PosDialogs(this.repository, {this.simplified = false});
   final PosRepository repository;
+  final bool simplified;
 
   Future<bool> checkout(BuildContext context, DatabaseRow document) async {
-    final options =
-        _cashOptions(await repository.openSessions(), document['location_id']);
+    var sessions = await repository.openSessions();
+    var options = _cashOptions(sessions, document['location_id']);
     final credit = document['payment_mode'] == 'CREDIT';
     final guestCredit = credit &&
         await MobileStoreScope.of(repository.session.repository.db) ==
             MobileStoreScope.guest;
     if (!context.mounted) return false;
-    if (options.isEmpty)
-      throw StateError('Ouvrir une session de caisse pour cet emplacement.');
+    if (options.isEmpty) {
+      final cash = CashRepository(repository.session.repository.db);
+      final registers = (await cash.registers())
+          .where((row) =>
+              row['location_id'] == null ||
+              row['location_id'] == document['location_id'])
+          .toList();
+      if (!context.mounted) return false;
+      if (registers.isEmpty) {
+        throw StateError(
+            'Aucune caisse active pour cet emplacement. Crée d’abord une caisse dans le module Caisse.');
+      }
+      final registerOptions =
+          rowOptions(registers, (row) => row['name'] as String);
+      var register = registerOptions.keys.first;
+      var openingAmount = 0;
+      final opened = await workflowForm(
+        context,
+        'Ouvrir une caisse pour cette vente',
+        [
+          Text('Vente ${document['document_number']}'),
+          workflowSelect(
+              'Caisse', registerOptions, (value) => register = value!,
+              initial: register),
+          workflowMoney('Fond de caisse', (value) => openingAmount = value,
+              initial: 0),
+        ],
+        () async {
+          await cash.openSession(
+              cashRegisterId: register,
+              openingAmountMinor: openingAmount,
+              actor: repository.session);
+        },
+        submitLabel: 'Ouvrir et continuer',
+        permission: 'cash.manage',
+      );
+      if (!opened || !context.mounted) return false;
+      sessions = await repository.openSessions();
+      options = _cashOptions(sessions, document['location_id']);
+      if (options.isEmpty) {
+        throw StateError('La session de caisse n’a pas pu être ouverte.');
+      }
+    }
     final total = amountInMinorUnits(document['grand_total'] as num);
     final payments = [if (total > 0) _TenderDraft(total)];
     var register = options.keys.first, change = 0;
@@ -33,10 +76,12 @@ class PosDialogs {
           initial: register),
       if (credit) ...[
         const Text('Le montant non encaissé sera inscrit au compte du client.'),
-        workflowText('Échéance facultative (AAAA-MM-JJ)', (value) => due = value),
+        workflowText(
+            'Échéance facultative (AAAA-MM-JJ)', (value) => due = value),
       ],
       if (guestCredit)
-        const Text('Le crédit et son acompte sont enregistrés après confirmation de l’hôte.'),
+        const Text(
+            'Le crédit et son acompte sont enregistrés après confirmation de l’hôte.'),
       StatefulBuilder(
           builder: (context, update) => Column(spacing: 8, children: [
                 for (final payment in payments)
@@ -68,12 +113,13 @@ class PosDialogs {
                     workflowText('Référence du paiement',
                         (value) => payment.reference = value),
                   ]),
-                TextButton.icon(
-                    onPressed: () => update(() {
-                          payments.add(_TenderDraft(0));
-                        }),
-                    icon: const Icon(Icons.add),
-                    label: const Text('Ajouter un règlement')),
+                if (!simplified)
+                  TextButton.icon(
+                      onPressed: () => update(() {
+                            payments.add(_TenderDraft(0));
+                          }),
+                      icon: const Icon(Icons.add),
+                      label: const Text('Ajouter un règlement')),
               ])),
     ], () async {
       change = await repository.finalize(
@@ -141,13 +187,15 @@ class PosDialogs {
         portions.where((row) => (row['remaining'] as num) > 0).toList();
     if (available.isEmpty)
       throw StateError('Cette ligne a déjà été entièrement retournée.');
+    if (simplified &&
+        available
+            .any((row) => row['lot_id'] != null || row['serial_id'] != null)) {
+      throw StateError('Ce retour concerne un lot ou un numéro de série. '
+          'Utilisez le mode avancé pour conserver sa traçabilité.');
+    }
     final cash = _cashOptions(sessions, document['location_id']);
     final stockUnit = lines.firstWhere((row) => row['id'] == line)['unit'];
-    var number = '',
-        reason = '',
-        part = '0',
-        disposition = 'RESTOCK',
-        method = 'cash';
+    var reason = '', part = '0', disposition = 'RESTOCK', method = 'cash';
     var quantity = 1.0;
     String? register;
     final key = const Uuid().v4();
@@ -160,11 +208,11 @@ class PosDialogs {
         ].whereType<String>().join(' · '),
     };
     return workflowForm(context, 'Retour client', [
-      workflowText('Numéro de retour', (value) => number = value,
-          required: true),
-      workflowSelect(
-          'Lot ou numéro de série', partOptions, (value) => part = value!,
-          initial: part),
+      const Text('Le numéro de retour sera généré automatiquement.'),
+      if (!simplified)
+        workflowSelect(
+            'Lot ou numéro de série', partOptions, (value) => part = value!,
+            initial: part),
       workflowNumber('Quantité retournée', (value) => quantity = value,
           initial: '1', positive: true, helper: 'En $stockUnit'),
       workflowSelect(
@@ -186,7 +234,6 @@ class PosDialogs {
     ], () async {
       final trace = available[int.parse(part)];
       await repository.customerReturn(
-          number: number,
           lineId: line,
           quantity: quantity,
           disposition: disposition,

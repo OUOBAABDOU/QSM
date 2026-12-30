@@ -27,7 +27,10 @@ typedef _PurchaseData = ({
 });
 
 class PurchaseScreen extends StatefulWidget {
-  const PurchaseScreen({super.key});
+  const PurchaseScreen(
+      {super.key, this.startOrder = false, this.simplified = false});
+  final bool startOrder;
+  final bool simplified;
 
   @override
   State<PurchaseScreen> createState() => _PurchaseScreenState();
@@ -38,6 +41,7 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
   final _stock = StockRepository();
   String _supplierSearch = '';
   bool _orderOpen = false;
+  bool _started = false;
   late Future<_PurchaseData> _data = _load();
 
   @override
@@ -108,13 +112,12 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
       final pending =
           lines.where((line) => remainingQuantity(line) > 0).toList();
       final status = order['status'];
-      final localOnly = scope == MobileStoreScope.guest &&
-          order['shared_store_id'] == null;
-      final canReceive =
-          !localOnly &&
-              (status == 'ORDERED' || status == 'PARTIALLY_RECEIVED') &&
-              pending.isNotEmpty &&
-              locations.isNotEmpty;
+      final localOnly =
+          scope == MobileStoreScope.guest && order['shared_store_id'] == null;
+      final canReceive = !localOnly &&
+          (status == 'ORDERED' || status == 'PARTIALLY_RECEIVED') &&
+          pending.isNotEmpty &&
+          locations.isNotEmpty;
       final startReceipt = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
@@ -160,8 +163,8 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
                         "${(receipt['received_at'] as String).split('T').first}",
                         style: Theme.of(dialogContext).textTheme.labelLarge,
                       ),
-                      for (final line in receiptLines.where(
-                          (line) => line['receipt_id'] == receipt['id']))
+                      for (final line in receiptLines
+                          .where((line) => line['receipt_id'] == receipt['id']))
                         Text(
                             "${line['sku']} · ${quantityText(line['quantity'] as num)} ${line['unit']}"),
                     ],
@@ -193,7 +196,7 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
           orderId: id,
           lines: pending,
           locations: locations,
-          lots: lots,
+          lots: widget.simplified ? const [] : lots,
           defaultLocation: order['destination_location_id'] as String?,
         ));
       }
@@ -225,7 +228,7 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Achats'),
-          bottom: TabBar(tabs: [
+          bottom: TabBar(isScrollable: true, tabs: [
             const Tab(text: 'Commandes'),
             const Tab(text: 'Fournisseurs'),
             const Tab(text: 'Factures fournisseurs'),
@@ -258,6 +261,28 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
 
   Widget _orders(_PurchaseData data) {
     final canOrder = data.suppliers.isNotEmpty && data.products.isNotEmpty;
+    if (widget.startOrder && !_started && canOrder) {
+      _started = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        try {
+          await SessionScope.of(context)?.check('purchases.manage');
+          if (!mounted) return;
+          await _showForm(PurchaseOrderForm(
+            repository: _repository,
+            suppliers: data.suppliers,
+            products: data.products,
+            locations: data.locations,
+            conversions: data.conversions,
+          ));
+        } catch (error) {
+          if (mounted) {
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text(error.toString())));
+          }
+        }
+      });
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -327,9 +352,8 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
   }
 
   Widget _submissionTile(Map<String, Object?> submission) {
-    final type = submission['kind'] == purchaseOrderOperation
-        ? 'Commande'
-        : 'Réception';
+    final type =
+        submission['kind'] == purchaseOrderOperation ? 'Commande' : 'Réception';
     final (status, icon) = switch (submission['state']) {
       'REVIEW' => ('À vérifier', Icons.warning_amber_outlined),
       'SYNCED' => ('Validée par l’hôte · affichage en cours', Icons.sync),

@@ -20,14 +20,22 @@ class ExpenseRepository {
 
   Future<String> submit(String cashSession, int amount, String category,
           String description, String key,
-          {String? receipt}) =>
+          {String? receipt, bool personal = false}) =>
       _db.transaction((txn) async {
         await session.check('cash.manage', executor: txn);
+        if (personal) await session.check('settings.manage', executor: txn);
         return once(
             txn,
             'expense.open',
             key,
-            [cashSession, amount, category, description, receipt],
+            [
+              cashSession,
+              amount,
+              category,
+              description,
+              receipt,
+              if (personal) 'personal'
+            ],
             session.userId, () async {
           if (amount <= 0 ||
               category.trim().isEmpty ||
@@ -48,12 +56,16 @@ class ExpenseRepository {
             'category': category.trim(),
             'description': description.trim(),
             'receipt_reference': receipt,
+            'expense_kind': personal ? 'personal' : 'business',
             'status': amount >= limit ? 'PENDING' : 'APPROVED',
             'created_by': session.userId,
             'created_at': utcNow()
           });
           await session.audit(txn, 'EXPENSE_SUBMITTED', 'expense', id,
-              details: {'amount': amount});
+              details: {
+                'amount': amount,
+                'kind': personal ? 'personal' : 'business'
+              });
           return id;
         });
       });

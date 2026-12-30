@@ -11,11 +11,14 @@ val dartDefines = providers.gradleProperty("dart-defines").orNull.orEmpty()
     .map { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }
 val onlinePilot = dartDefines.any { it.startsWith("QSM_API_URL=") && it.substringAfter('=').isNotBlank() }
 val testInstallation = dartDefines.contains("QSM_TEST_INSTALL=true")
+val releaseSigningVariables = listOf(
+    "QSM_KEYSTORE_PATH", "QSM_KEYSTORE_PASSWORD", "QSM_KEY_ALIAS", "QSM_KEY_PASSWORD"
+).map { providers.environmentVariable(it).orNull }
+val hasReleaseSigning = releaseSigningVariables.all { !it.isNullOrBlank() }
 
 android {
     namespace = "com.qsm.qsm"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -25,7 +28,7 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.qsm.qsm"
-        manifestPlaceholders["qsmAppLabel"] = "QSM"
+        manifestPlaceholders["qsmAppLabel"] = "Logiciel de gestion de stock"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -34,25 +37,44 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("qsmRelease") {
+                storeFile = file(releaseSigningVariables[0]!!)
+                storePassword = releaseSigningVariables[1]
+                keyAlias = releaseSigningVariables[2]
+                keyPassword = releaseSigningVariables[3]
+            }
+        }
+    }
+
     buildTypes {
         getByName("debug") {
             if (onlinePilot) {
                 applicationIdSuffix = ".pilot"
-                manifestPlaceholders["qsmAppLabel"] = "QSM Pilote"
+                manifestPlaceholders["qsmAppLabel"] = "Logiciel de gestion de stock Pilote"
             } else if (testInstallation) {
                 applicationIdSuffix = ".test"
-                manifestPlaceholders["qsmAppLabel"] = "QSM Essai"
+                manifestPlaceholders["qsmAppLabel"] = "Logiciel de gestion de stock Essai"
             }
         }
         release {
             if (testInstallation) {
                 applicationIdSuffix = ".validation"
-                manifestPlaceholders["qsmAppLabel"] = "QSM Validation"
+                manifestPlaceholders["qsmAppLabel"] = "Logiciel de gestion de stock Validation"
             }
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("qsmRelease")
+            }
         }
+    }
+}
+
+gradle.taskGraph.whenReady {
+    if (!hasReleaseSigning && allTasks.any {
+            it.project == project && it.name.contains("Release", ignoreCase = true)
+        }) {
+        throw GradleException("Configurer QSM_KEYSTORE_PATH, QSM_KEYSTORE_PASSWORD, QSM_KEY_ALIAS et QSM_KEY_PASSWORD pour une livraison release.")
     }
 }
 

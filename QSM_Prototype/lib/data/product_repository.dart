@@ -2,6 +2,7 @@ import 'package:pdf/widgets.dart' show Barcode;
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 import 'app_database.dart';
+import 'activity_configuration_repository.dart';
 import '../models/product.dart';
 import 'mobile_store_scope.dart';
 import 'operation_transaction.dart';
@@ -19,6 +20,22 @@ class ProductRepository {
   final DatabaseExecutor? _executor;
   final _uuid = const Uuid();
   DatabaseExecutor get _db => _executor ?? AppDatabase.instance.db;
+
+  Future<List<String>> configuredUnits() async {
+    final exists = await _db.rawQuery('''
+      SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'activity_units'
+    ''');
+    if (exists.isEmpty) return productUnits;
+    final rows = await _db.query('activity_units',
+        columns: ['name'], where: 'active = 1', orderBy: 'name COLLATE NOCASE');
+    return [for (final row in rows) row['name'] as String];
+  }
+
+  Future<List<ProductField>> customFields() =>
+      ActivityConfigurationRepository.productFields(_db);
+
+  Future<Map<String, String>> customFieldValues(String productId) =>
+      ActivityConfigurationRepository.fieldValues(_db, productId);
 
   Future<List<Product>> list({String search = '', String? barcode}) async {
     final db = _db;
@@ -129,10 +146,21 @@ class ProductRepository {
     return scope == MobileStoreScope.host;
   }
 
-  Future<List<Map<String, Object?>>> categories() =>
-      _db.query('categories', orderBy: 'name');
+  Future<List<Map<String, Object?>>> categories() async {
+    // Tests and migrations can access a database at an older schema version
+    // before it is reopened and upgraded. In those versions all categories
+    // are active because the column does not exist yet.
+    final columns = await _db.rawQuery('PRAGMA table_info(categories)');
+    final supportsArchiving =
+        columns.any((column) => column['name'] == 'active');
+    return _db.query(
+      'categories',
+      where: supportsArchiving ? 'active = 1' : null,
+      orderBy: 'name',
+    );
+  }
 
-  Future<String> addCategory(String name) async {
+  Future<String> addCategory(String name, {String? skuPrefix}) async {
     final clean = name.trim();
     if (clean.isEmpty)
       throw ArgumentError('Le nom de la catégorie est obligatoire.');
@@ -140,9 +168,89 @@ class ProductRepository {
     await _db.insert('categories', {
       'id': id,
       'name': clean,
+      if (skuPrefix != null && skuPrefix.isNotEmpty)
+        'sku_prefix': skuPrefix.toUpperCase(),
       'created_at': DateTime.now().toIso8601String(),
     });
     return id;
+  }
+
+  Future<String?> getCategorySkuPrefix(String categoryId) async {
+    final category = await _db.query('categories',
+        columns: ['sku_prefix'], where: 'id = ?', whereArgs: [categoryId]);
+    if (category.isEmpty) return null;
+    return category.single['sku_prefix'] as String?;
+  }
+
+  Future<void> setCategorySkuPrefix(String categoryId, String prefix) async {
+    final clean = prefix.trim().toUpperCase();
+    if (clean.isEmpty) throw ArgumentError('Le préfixe ne peut pas être vide.');
+    if (!RegExp(r'^[A-Z0-9]{2,6}$').hasMatch(clean))
+      throw ArgumentError(
+          'Le préfixe doit contenir 2 à 6 caractères alphanumériques.');
+    await _db.update('categories', {'sku_prefix': clean},
+        where: 'id = ?', whereArgs: [categoryId]);
+  }
+
+  Future<String> generateNextSku(String? categoryId) async {
+    String prefix = 'PROD';
+    if (categoryId != null) {
+      final category = await _db.query('categories',
+          columns: ['name', 'sku_prefix'],
+          where: 'id = ?',
+          whereArgs: [categoryId],
+          limit: 1);
+      if (category.isNotEmpty) {
+        final configured = category.single['sku_prefix'] as String?;
+        if (configured != null && configured.trim().isNotEmpty) {
+          prefix = configured.trim().toUpperCase();
+        } else {
+          final name = (category.single['name'] as String?) ?? '';
+          final normalized = name
+              .toUpperCase()
+              .replaceAll('À', 'A')
+              .replaceAll('Â', 'A')
+              .replaceAll('Ä', 'A')
+              .replaceAll('Ç', 'C')
+              .replaceAll('É', 'E')
+              .replaceAll('È', 'E')
+              .replaceAll('Ê', 'E')
+              .replaceAll('Ë', 'E')
+              .replaceAll('Î', 'I')
+              .replaceAll('Ï', 'I')
+              .replaceAll('Ô', 'O')
+              .replaceAll('Ö', 'O')
+              .replaceAll('Ù', 'U')
+              .replaceAll('Û', 'U')
+              .replaceAll('Ü', 'U')
+              .replaceAll(RegExp(r'[^A-Z0-9]'), '');
+          if (normalized.isNotEmpty) {
+            prefix = normalized.substring(
+                0, normalized.length < 4 ? normalized.length : 4);
+          }
+        }
+      }
+    }
+
+    // Trouver le plus grand SKU avec ce préfixe
+    final pattern = '^${RegExp.escape(prefix)}-([0-9]+)\$';
+    final rows = await _db.query('products',
+        columns: ['sku'], where: 'sku LIKE ?', whereArgs: ['$prefix-%']);
+
+    int maxSequence = 0;
+    for (final row in rows) {
+      final sku = row['sku'] as String;
+      final match = RegExp(pattern).firstMatch(sku);
+      if (match != null) {
+        final sequence = int.tryParse(match.group(1) ?? '');
+        if (sequence != null && sequence > maxSequence) {
+          maxSequence = sequence;
+        }
+      }
+    }
+
+    final nextSequence = maxSequence + 1;
+    return '$prefix-${nextSequence.toString().padLeft(4, '0')}';
   }
 
   Future<void> save(
@@ -156,11 +264,34 @@ class ProductRepository {
       required double salePrice,
       ({double? wholesale, double? professional})? saleTariffs,
       required double minStock,
-      String? description}) async {
+      String? description,
+      Map<String, String>? customFields}) async {
     final now = DateTime.now().toIso8601String();
+    var resolvedSku = sku.trim();
+    var resolvedBarcode = barcode?.trim() ?? '';
+    if (id != null && (resolvedSku.isEmpty || resolvedBarcode.isEmpty)) {
+      final existing = await _db.query('products',
+          columns: ['sku', 'barcode'],
+          where: 'id = ?',
+          whereArgs: [id],
+          limit: 1);
+      if (existing.isNotEmpty) {
+        if (resolvedSku.isEmpty) {
+          resolvedSku = existing.single['sku'] as String? ?? '';
+        }
+        if (resolvedBarcode.isEmpty) {
+          resolvedBarcode = existing.single['barcode'] as String? ?? '';
+        }
+      }
+    }
+    if (resolvedSku.isEmpty) resolvedSku = await generateNextSku(categoryId);
+    if (resolvedBarcode.isEmpty) {
+      resolvedBarcode =
+          'QSM-${_uuid.v4().replaceAll('-', '').substring(0, 16).toUpperCase()}';
+    }
     final values = <String, Object?>{
-      'sku': sku.trim(),
-      'barcode': barcode?.trim().isEmpty == true ? null : barcode?.trim(),
+      'sku': resolvedSku,
+      'barcode': resolvedBarcode,
       'name': name.trim(),
       'category_id': categoryId,
       'unit': unit,
@@ -175,9 +306,8 @@ class ProductRepository {
       'updated_at': now,
       'active': 1,
     };
-    if (values['sku'] == '' || values['name'] == '') {
-      throw ArgumentError(
-          'La référence et le nom du produit sont obligatoires.');
+    if (values['name'] == '') {
+      throw ArgumentError('Le nom du produit est obligatoire.');
     }
     if ([
       purchasePrice,
@@ -195,8 +325,9 @@ class ProductRepository {
         await _checkCodeOwner(txn, values['barcode'] as String?, id);
         await _checkCodeOwner(txn, values['sku'] as String?, id);
       }
+      final productId = id ?? _uuid.v4();
       if (id == null) {
-        final created = _uuid.v4();
+        final created = productId;
         await txn.insert(
             'products',
             {
@@ -229,6 +360,10 @@ class ProductRepository {
               'L’unité de stock est déjà utilisée par des conversions, des mouvements ou des documents.');
         }
         await txn.update('products', values, where: 'id = ?', whereArgs: [id]);
+      }
+      if (customFields != null) {
+        await ActivityConfigurationRepository.saveFieldValues(
+            txn, productId, customFields);
       }
     });
   }

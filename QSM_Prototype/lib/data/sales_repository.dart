@@ -87,7 +87,7 @@ class SalesRepository {
   }
 
   Future<String> createDocument({
-    required String number,
+    String? number,
     required String type,
     required List<SaleLineInput> lines,
     String? customerId,
@@ -99,10 +99,9 @@ class SalesRepository {
     String? notes,
     String? createdBy,
   }) async {
-    if (number.trim().isEmpty ||
-        lines.isEmpty ||
-        !['QUOTE', 'SALE'].contains(type)) {
-      throw ArgumentError('Document invalide : numéro, type et lignes requis.');
+    final suppliedNumber = number?.trim() ?? '';
+    if (lines.isEmpty || !['QUOTE', 'SALE'].contains(type)) {
+      throw ArgumentError('Document invalide : type et lignes requis.');
     }
     final saleChannel =
         channel ?? (type == 'SALE' ? tariff?.saleChannel : null);
@@ -129,6 +128,12 @@ class SalesRepository {
 
     final id = _id(), now = _now();
     await inTransaction(db, (txn) async {
+      final documentNumber = suppliedNumber.isEmpty
+          ? await nextOperationNumber(txn,
+              prefix: type == 'SALE' ? 'VTE' : 'DEV',
+              table: 'sales_documents',
+              column: 'document_number')
+          : suppliedNumber;
       final units = ProductUnitsRepository(txn);
       var subtotal = 0, discounts = 0, taxes = 0;
       final prepared = <Map<String, Object?>>[];
@@ -174,7 +179,7 @@ class SalesRepository {
       }
       await txn.insert('sales_documents', {
         'id': id,
-        'document_number': number.trim(),
+        'document_number': documentNumber,
         'document_type': type,
         'sale_channel': saleChannel,
         if (tariff != null) 'pricing_tier': tariff.code,
@@ -206,7 +211,8 @@ class SalesRepository {
   Future<void> reserveStock(String documentId, {QsmSession? actor}) =>
       inTransaction(db, (txn) async {
         await actor?.check('sales.create', executor: txn);
-        await MobileStoreScope.requireStandaloneStock(txn, 'La réservation d’un devis');
+        await MobileStoreScope.requireStandaloneStock(
+            txn, 'La réservation d’un devis');
         final doc = await _draftSale(txn, documentId);
         final existing = await txn.query('sale_stock_reservations',
             columns: ['id'],
@@ -295,6 +301,16 @@ class SalesRepository {
               reservation: part);
         }
       }
+      // Capture the catalog cost at validation time. Older sales and products
+      // without a recorded cost remain unknown for margin reporting.
+      await txn.execute('''
+        UPDATE sales_document_lines
+        SET unit_cost_at_sale = (
+          SELECT CASE WHEN p.purchase_price > 0 THEN p.purchase_price ELSE NULL END
+          FROM products p WHERE p.id = sales_document_lines.product_id
+        )
+        WHERE document_id = ?
+      ''', [documentId]);
       await txn.update(
           'sales_documents',
           {
@@ -361,14 +377,13 @@ class SalesRepository {
 
   Future<String> convertQuoteToSale({
     required String quoteId,
-    required String saleNumber,
+    String? saleNumber,
     required String locationId,
     String? channel,
     required String paymentMode,
   }) async {
-    if (saleNumber.trim().isEmpty ||
-        !['CASH', 'CREDIT'].contains(paymentMode)) {
-      throw ArgumentError('Canal ou mode de paiement invalide.');
+    if (!['CASH', 'CREDIT'].contains(paymentMode)) {
+      throw ArgumentError('Mode de paiement invalide.');
     }
     return inTransaction(db, (txn) async {
       final docs = await txn.query('sales_documents',
@@ -384,10 +399,16 @@ class SalesRepository {
       }
       final sourceLines = await txn.query('sales_document_lines',
           where: 'document_id = ?', whereArgs: [quoteId]);
+      final documentNumber = saleNumber?.trim().isNotEmpty == true
+          ? saleNumber!.trim()
+          : await nextOperationNumber(txn,
+              prefix: 'VTE',
+              table: 'sales_documents',
+              column: 'document_number');
       final saleId = _id(), now = _now();
       await txn.insert('sales_documents', {
         'id': saleId,
-        'document_number': saleNumber.trim(),
+        'document_number': documentNumber,
         'document_type': 'SALE',
         'sale_channel': saleChannel,
         if (tariff != null) 'pricing_tier': tariff.code,

@@ -16,6 +16,15 @@
         android:fullBackupContent="@xml/qsm_backup_rules"
         android:dataExtractionRules="@xml/qsm_data_extraction"
         android:icon="@mipmap/ic_launcher">
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.qsm.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/qsm_share_paths" />
+        </provider>
         <service
             android:name=".MobileHotspotService"
             android:exported="false"

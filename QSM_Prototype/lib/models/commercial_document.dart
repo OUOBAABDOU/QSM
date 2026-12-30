@@ -15,31 +15,39 @@ class BusinessIdentity {
     this.name = '',
     this.address = '',
     this.phone = '',
+    this.email = '',
     this.taxId = '',
     this.currency = 'XOF',
+    this.logoBase64 = '',
   });
 
   factory BusinessIdentity.fromJson(Map<String, dynamic> json) =>
       BusinessIdentity(
-        name: json['name'] as String,
-        address: json['address'] as String,
-        phone: json['phone'] as String,
-        taxId: json['taxId'] as String,
-        currency: json['currency'] as String,
+        name: json['name'] as String? ?? '',
+        address: json['address'] as String? ?? '',
+        phone: json['phone'] as String? ?? '',
+        email: json['email'] as String? ?? '',
+        taxId: json['taxId'] as String? ?? '',
+        currency: json['currency'] as String? ?? 'XOF',
+        logoBase64: json['logoBase64'] as String? ?? '',
       );
 
   final String name;
   final String address;
   final String phone;
+  final String email;
   final String taxId;
   final String currency;
+  final String logoBase64;
 
   Map<String, Object?> toJson() => {
         'name': name,
         'address': address,
         'phone': phone,
+        'email': email,
         'taxId': taxId,
         'currency': currency,
+        'logoBase64': logoBase64,
       };
 }
 

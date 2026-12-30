@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../data/app_database.dart';
 import '../data/money.dart';
@@ -32,18 +33,46 @@ typedef _SalesView = ({
   Map<String, List<ProductUnit>> conversions,
   Map<String, SharedProductCode> sharedCodes,
   Map<String, String> locations,
+  Map<String, double> availableByProduct,
 });
 
-class SalesScreen extends StatelessWidget {
-  const SalesScreen({super.key});
+class SalesScreen extends StatefulWidget {
+  const SalesScreen(
+      {super.key,
+      this.startSale = false,
+      this.simplified = false,
+      this.initialTabIndex = 0,
+      this.onTabChanged});
+  final bool startSale;
+  final bool simplified;
+  final int initialTabIndex;
+  final ValueChanged<int>? onTabChanged;
+
+  @override
+  State<SalesScreen> createState() => _SalesScreenState();
+}
+
+class _SalesScreenState extends State<SalesScreen> {
+  bool _started = false;
+  final _search = TextEditingController();
+  final _searchFocus = FocusNode();
+  final Map<String, int> _cart = {};
+  String? _category;
+
+  @override
+  void dispose() {
+    _search.dispose();
+    _searchFocus.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final sales = SalesRepository(AppDatabase.instance.db);
     final stock = StockRepository();
     final catalog = ProductRepository(executor: sales.db);
-    return WorkflowPage<_SalesView>(
-      title: 'Ventes, devis et point de vente',
+    final page = WorkflowPage<_SalesView>(
+      title: widget.simplified ? 'Ventes' : 'Ventes, devis et point de vente',
       writePermission: 'sales.create',
       refresh: StoreSyncRepository.updates,
       load: () async {
@@ -53,7 +82,8 @@ class SalesScreen extends StatelessWidget {
           products,
           locations,
           conversions,
-          sharedCodes
+          sharedCodes,
+          stockBalances,
         ) = await (
           sales.listDocuments(),
           sales.searchCustomers(''),
@@ -61,7 +91,9 @@ class SalesScreen extends StatelessWidget {
           stock.locations(),
           ProductUnitsRepository(AppDatabase.instance.db).byProduct(),
           catalog.sharedCodes(),
+          stock.balances(),
         ).wait;
+        final locationId = locations.firstOrNull?['id'] as String?;
         return (
           documents: documents,
           customers: rowOptions(
@@ -70,41 +102,497 @@ class SalesScreen extends StatelessWidget {
           conversions: conversions,
           sharedCodes: sharedCodes,
           locations: rowOptions(locations, (row) => row['name'] as String),
+          availableByProduct: {
+            for (final row in stockBalances
+                .where((row) => row['location_id'] == locationId))
+              row['product_id'] as String:
+                  (row['available_quantity'] as num).toDouble(),
+          },
         );
       },
-      content: (context, data, reload) => workflowList(
-        [
+      content: (context, data, reload) {
+        if (widget.startSale &&
+            !_started &&
+            data.products.isNotEmpty &&
+            data.locations.isNotEmpty &&
+            (SessionScope.of(context)?.can('sales.create') ?? false)) {
+          _started = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) async {
+            if (!context.mounted) return;
+            try {
+              await SessionScope.of(context)!.check('sales.create');
+              if (context.mounted) {
+                await _newDocument(context, sales, data, reload, isSale: true);
+              }
+            } catch (error) {
+              if (context.mounted) workflowError(context, error);
+            }
+          });
+        }
+        return DefaultTabController(
+          initialIndex: widget.initialTabIndex,
+          length: 2,
+          child: Column(
+            children: [
+              Material(
+                color: Theme.of(context).colorScheme.surface,
+                child: TabBar(
+                  onTap: widget.onTabChanged,
+                  tabs: [
+                    const Tab(
+                        icon: Icon(Icons.point_of_sale), text: 'Vente rapide'),
+                    Tab(
+                      icon: const Icon(Icons.receipt_long_outlined),
+                      text:
+                          widget.simplified ? 'Historique' : 'Ventes et devis',
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: TabBarView(
+                  children: [
+                    _posWorkspace(context, sales, data, reload),
+                    _historyWorkspace(context, sales, data, reload),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (Theme.of(context).platform != TargetPlatform.windows) return page;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.f2): _searchFocus.requestFocus,
+      },
+      child: Focus(autofocus: true, child: page),
+    );
+  }
+
+  void _addToCart(Product product) {
+    setState(() => _cart.update(product.id, (quantity) => quantity + 1,
+        ifAbsent: () => 1));
+  }
+
+  void _changeQuantity(String productId, int delta) {
+    setState(() {
+      final next = (_cart[productId] ?? 0) + delta;
+      if (next <= 0) {
+        _cart.remove(productId);
+      } else {
+        _cart[productId] = next;
+      }
+    });
+  }
+
+  Widget _posWorkspace(BuildContext context, SalesRepository sales,
+      _SalesView data, VoidCallback reload) {
+    final categories = data.products.values
+        .map((product) => product.categoryName)
+        .whereType<String>()
+        .where((name) => name.trim().isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+    final query = _search.text.trim().toLowerCase();
+    final products = data.products.values.where((product) {
+      final matchesQuery = query.isEmpty ||
+          product.name.toLowerCase().contains(query) ||
+          product.sku.toLowerCase().contains(query) ||
+          (product.barcode?.toLowerCase().contains(query) ?? false);
+      final matchesCategory =
+          _category == null || product.categoryName == _category;
+      return matchesQuery && matchesCategory;
+    }).toList();
+    final cartTotal = _cart.entries.fold<int>(0, (total, entry) {
+      final product = data.products[entry.key];
+      return total +
+          amountInMinorUnits((product?.salePrice ?? 0) * entry.value);
+    });
+
+    return LayoutBuilder(builder: (context, constraints) {
+      final desktop = constraints.maxWidth >= 800;
+      final catalog = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+            child: LayoutBuilder(builder: (context, toolbar) {
+              final compact = toolbar.maxWidth < 620;
+              final search = TextField(
+                controller: _search,
+                focusNode: _searchFocus,
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (value) {
+                  final code = value.trim().toLowerCase();
+                  final match = data.products.values.where((product) =>
+                      product.barcode?.toLowerCase() == code ||
+                      product.sku.toLowerCase() == code);
+                  if (match.length == 1) {
+                    _addToCart(match.single);
+                    _search.clear();
+                    setState(() {});
+                  }
+                },
+                decoration: InputDecoration(
+                  hintText: 'Rechercher ou scanner un produit',
+                  prefixIcon: const Icon(Icons.search),
+                  suffixIcon: BarcodeScanButton.isSupported
+                      ? BarcodeScanButton(onScanned: (code) {
+                          final match = data.products.values
+                              .where((product) => product.barcode == code);
+                          if (match.length == 1) {
+                            _addToCart(match.single);
+                            _search.clear();
+                            setState(() {});
+                          } else {
+                            _search.text = code;
+                            setState(() {});
+                          }
+                        })
+                      : const Icon(Icons.usb_outlined),
+                ),
+              );
+              final actions = Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: data.products.isEmpty || data.locations.isEmpty
+                        ? null
+                        : () => _newDocument(context, sales, data, reload,
+                            isSale: true),
+                    icon: const Icon(Icons.point_of_sale),
+                    label: const Text('Nouvelle vente'),
+                  ),
+                  if (!widget.simplified) ...[
+                    IconButton(
+                      tooltip: 'Nouveau devis',
+                      onPressed: data.products.isEmpty
+                          ? null
+                          : () => _newDocument(context, sales, data, reload,
+                              isSale: false),
+                      icon: const Icon(Icons.request_quote_outlined),
+                    ),
+                    IconButton(
+                      tooltip: 'Nouveau client',
+                      onPressed: () => _newCustomer(context, sales, reload),
+                      icon: const Icon(Icons.person_add_outlined),
+                    ),
+                  ],
+                ],
+              );
+              if (compact) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [search, const SizedBox(height: 8), actions],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: search),
+                  const SizedBox(width: 8),
+                  actions,
+                ],
+              );
+            }),
+          ),
+          if (categories.isNotEmpty)
+            SizedBox(
+              height: 52,
+              child: ListView(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                scrollDirection: Axis.horizontal,
+                children: [
+                  ChoiceChip(
+                    label: const Text('Toutes'),
+                    selected: _category == null,
+                    onSelected: (_) => setState(() => _category = null),
+                  ),
+                  for (final category in categories) ...[
+                    const SizedBox(width: 8),
+                    ChoiceChip(
+                      label: Text(category),
+                      selected: _category == category,
+                      onSelected: (_) => setState(() => _category = category),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          Expanded(
+            child: products.isEmpty
+                ? const Center(child: Text('Aucun produit trouvé.'))
+                : GridView.builder(
+                    padding: const EdgeInsets.all(16),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: desktop
+                          ? constraints.maxWidth >= 1200
+                              ? 4
+                              : constraints.maxWidth >= 950
+                                  ? 3
+                                  : 2
+                          : 2,
+                      childAspectRatio: desktop ? 1.38 : 0.88,
+                      crossAxisSpacing: 12,
+                      mainAxisSpacing: 12,
+                    ),
+                    itemCount: products.length,
+                    itemBuilder: (context, index) =>
+                        _productCard(products[index], data),
+                  ),
+          ),
+        ],
+      );
+
+      final cart = _cartPanel(context, sales, data, reload, cartTotal);
+      if (desktop) {
+        return Row(
+          children: [
+            Expanded(child: catalog),
+            const VerticalDivider(width: 1),
+            SizedBox(width: 350, child: cart),
+          ],
+        );
+      }
+      return Stack(
+        children: [
+          catalog,
+          if (_cart.isNotEmpty)
+            Positioned(
+              left: 12,
+              right: 12,
+              bottom: 12,
+              child: SafeArea(
+                top: false,
+                child: FilledButton.icon(
+                  onPressed: () =>
+                      _showMobileCart(context, sales, data, reload, cartTotal),
+                  icon: const Icon(Icons.shopping_basket_outlined),
+                  label: Text(
+                      'Panier · ${_cart.values.fold<int>(0, (a, b) => a + b)} · ${formatAmount(cartTotal)}'),
+                ),
+              ),
+            ),
+        ],
+      );
+    });
+  }
+
+  Widget _productCard(Product product, _SalesView data) {
+    final available = data.availableByProduct[product.id];
+    final isOut = available != null && available <= 0;
+    final low =
+        available != null && available > 0 && available <= product.minStock;
+    final color = isOut
+        ? const Color(0xFFDC2626)
+        : low
+            ? const Color(0xFFF59E0B)
+            : const Color(0xFF16A34A);
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _addToCart(product),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                Expanded(
+                  child: Text(product.categoryName ?? 'Produit',
+                      style: Theme.of(context).textTheme.labelSmall,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis),
+                ),
+                if (available != null)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: .12),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      isOut ? 'Rupture' : '${quantityText(available)} en stock',
+                      style: TextStyle(
+                          color: color,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700),
+                    ),
+                  ),
+              ]),
+              const Spacer(),
+              Text(product.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      )),
+              const SizedBox(height: 4),
+              Text(product.sku,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall),
+              const SizedBox(height: 8),
+              Row(children: [
+                Expanded(
+                  child: Text(
+                    '${formatAmount(amountInMinorUnits(product.salePrice))} XOF',
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          color: Theme.of(context).colorScheme.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                ),
+                Icon(Icons.add_circle,
+                    color: Theme.of(context).colorScheme.primary),
+              ]),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _cartPanel(BuildContext context, SalesRepository sales,
+      _SalesView data, VoidCallback reload, int total,
+      {bool inSheet = false}) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+          child: Row(children: [
+            const Icon(Icons.shopping_basket_outlined),
+            const SizedBox(width: 8),
+            Expanded(
+                child: Text('Panier',
+                    style: Theme.of(context).textTheme.titleLarge)),
+            Text('${_cart.values.fold<int>(0, (a, b) => a + b)} article(s)'),
+          ]),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: _cart.isEmpty
+              ? const Center(child: Text('Touchez un produit pour l’ajouter.'))
+              : ListView(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  children: [
+                    for (final entry in _cart.entries)
+                      if (data.products[entry.key] case final product?)
+                        ListTile(
+                          title: Text(product.name,
+                              maxLines: 1, overflow: TextOverflow.ellipsis),
+                          subtitle: Text(
+                              '${formatAmount(amountInMinorUnits(product.salePrice * entry.value))} XOF'),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                tooltip: 'Diminuer la quantité',
+                                onPressed: () => _changeQuantity(entry.key, -1),
+                                icon: const Icon(Icons.remove_circle_outline),
+                              ),
+                              Text('${entry.value}'),
+                              IconButton(
+                                tooltip: 'Augmenter la quantité',
+                                onPressed: () => _changeQuantity(entry.key, 1),
+                                icon: const Icon(Icons.add_circle_outline),
+                              ),
+                            ],
+                          ),
+                        ),
+                  ],
+                ),
+        ),
+        const Divider(height: 1),
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(children: [
+                const Expanded(child: Text('Total estimé')),
+                Text('${formatAmount(total)} XOF',
+                    style: Theme.of(context).textTheme.titleLarge),
+              ]),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: _cart.isEmpty || data.locations.isEmpty
+                    ? null
+                    : () async {
+                        final quantities = Map<String, int>.of(_cart);
+                        final saved = await _newDocument(
+                            context, sales, data, reload,
+                            isSale: true, initialCart: quantities);
+                        if (saved && inSheet && context.mounted) {
+                          Navigator.of(context).pop();
+                        }
+                      },
+                icon: const Icon(Icons.arrow_forward),
+                label: const Text('Continuer la vente'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _showMobileCart(BuildContext context, SalesRepository sales,
+      _SalesView data, VoidCallback reload, int total) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheet) => SizedBox(
+        height: MediaQuery.sizeOf(sheet).height * .78,
+        child: _cartPanel(sheet, sales, data, reload, total, inSheet: true),
+      ),
+    );
+  }
+
+  Widget _historyWorkspace(BuildContext context, SalesRepository sales,
+      _SalesView data, VoidCallback reload) {
+    final documents = data.documents
+        .where((doc) => !widget.simplified || doc['document_type'] == 'SALE')
+        .toList();
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          if (!widget.simplified)
+            workflowAction(
+                'Nouveau devis',
+                Icons.request_quote_outlined,
+                data.products.isEmpty
+                    ? null
+                    : () => _newDocument(context, sales, data, reload,
+                        isSale: false)),
           workflowAction('Nouveau client', Icons.person_add_outlined,
               () => _newCustomer(context, sales, reload)),
-          workflowAction(
-              'Nouveau devis',
-              Icons.request_quote_outlined,
-              data.products.isEmpty
-                  ? null
-                  : () => _newDocument(context, sales, data, reload,
-                      isSale: false)),
-          workflowAction(
-              'Nouvelle vente',
-              Icons.point_of_sale,
-              data.products.isEmpty || data.locations.isEmpty
-                  ? null
-                  : () =>
-                      _newDocument(context, sales, data, reload, isSale: true)),
-        ],
-        [
-          if (data.products.isEmpty)
-            const Text(
-                'Ajoutez un produit au catalogue pour créer un document.'),
-          if (data.documents.isEmpty)
-            const ListTile(title: Text('Aucun devis ni vente.')),
-          for (final doc in data.documents)
-            ListTile(
+        ]),
+        const SizedBox(height: 12),
+        if (documents.isEmpty)
+          ListTile(
+              leading: const Icon(Icons.receipt_long_outlined),
+              title: Text(widget.simplified
+                  ? 'Aucune vente enregistrée.'
+                  : 'Aucun devis ni vente.')),
+        for (final doc in documents)
+          Card(
+            child: ListTile(
               title: Text(doc['document_number'] as String),
               subtitle: Text([
                 doc['document_type'] == 'SALE' ? 'Vente' : 'Devis',
                 _documentStatus(doc),
                 if (doc['stock_reserved'] == 1) 'Stock réservé',
-                SaleTariff.fromCode(doc['pricing_tier'])?.label,
+                if (!widget.simplified)
+                  SaleTariff.fromCode(doc['pricing_tier'])?.label,
                 doc['customer_name'] ?? 'Client de passage',
                 doc['location_name'],
               ].whereType<String>().join(' · ')),
@@ -112,14 +600,14 @@ class SalesScreen extends StatelessWidget {
                   formatAmount(amountInMinorUnits(doc['grand_total'] as num))),
               onTap: () => _openDocument(context, sales, doc, data, reload),
             ),
-          const Divider(),
-          Text('Clients', style: Theme.of(context).textTheme.titleMedium),
-          if (data.customers.isEmpty)
-            const ListTile(title: Text('Aucun client enregistré.')),
-          for (final customer in data.customers.values)
-            ListTile(title: Text(customer)),
-        ],
-      ),
+          ),
+        const Divider(),
+        Text('Clients', style: Theme.of(context).textTheme.titleMedium),
+        if (data.customers.isEmpty)
+          const ListTile(title: Text('Aucun client enregistré.')),
+        for (final customer in data.customers.values)
+          ListTile(title: Text(customer)),
+      ],
     );
   }
 
@@ -144,6 +632,8 @@ class SalesScreen extends StatelessWidget {
     var credit = 0;
     final actor = SessionScope.of(context);
     final saved = await workflowForm(context, 'Nouveau client', [
+      const Text(
+          'Ces informations servent à gérer les ventes, factures et crédits du magasin. Le commerçant est responsable d’informer le client de ses droits; ne saisis pas de données sensibles.'),
       workflowText('Code client', (value) => code = value, required: true),
       workflowText('Nom du client', (value) => name = value, required: true),
       workflowSelect('Type de client', _customerTypes, (value) => type = value!,
@@ -165,15 +655,21 @@ class SalesScreen extends StatelessWidget {
     if (saved) reload();
   }
 
-  Future<void> _newDocument(BuildContext context, SalesRepository sales,
+  Future<bool> _newDocument(BuildContext context, SalesRepository sales,
       _SalesView data, VoidCallback reload,
-      {required bool isSale}) async {
-    var number = '', notes = '';
+      {required bool isSale, Map<String, int>? initialCart}) async {
+    var notes = '';
     String? customer;
     final sale = _SaleSettings(data.locations);
-    final lines = [
-      _SaleLine(data.products.length == 1 ? data.products.keys.single : null)
-    ];
+    final lines = initialCart != null && initialCart.isNotEmpty
+        ? [
+            for (final entry in initialCart.entries)
+              _SaleLine(entry.key)..quantity = entry.value.toDouble(),
+          ]
+        : [
+            _SaleLine(
+                data.products.length == 1 ? data.products.keys.single : null)
+          ];
     final productOptions = {
       for (final product in data.products.values)
         product.id: '${product.sku} · ${product.name}',
@@ -269,7 +765,7 @@ class SalesScreen extends StatelessWidget {
             Expanded(
                 child: workflowNumber(
                     'Quantité', (value) => line.quantity = value,
-                    initial: '1', positive: true)),
+                    initial: line.quantity.toString(), positive: true)),
             Expanded(
                 child: KeyedSubtree(
               key: ValueKey((line.product, unit?.id, tariff)),
@@ -299,8 +795,7 @@ class SalesScreen extends StatelessWidget {
 
     final saved = await workflowForm(
         context, isSale ? 'Nouvelle vente' : 'Nouveau devis', [
-      workflowText('Numéro du document', (value) => number = value,
-          required: true),
+      const Text('Le numéro sera généré automatiquement.'),
       workflowSelect('Client', data.customers, (value) => customer = value,
           emptyLabel: 'Client de passage'),
       if (isSale) ...sale.fields(),
@@ -308,18 +803,19 @@ class SalesScreen extends StatelessWidget {
         builder: (context, setLines) => Column(
           spacing: 8,
           children: [
-            DropdownButtonFormField<SaleTariff>(
-              initialValue: tariff,
-              isExpanded: true,
-              decoration: const InputDecoration(labelText: 'Tarif de vente'),
-              items: [
-                for (final choice in SaleTariff.values)
-                  DropdownMenuItem(value: choice, child: Text(choice.label)),
-              ],
-              onChanged: (value) {
-                if (value != null) setLines(() => tariff = value);
-              },
-            ),
+            if (!widget.simplified)
+              DropdownButtonFormField<SaleTariff>(
+                initialValue: tariff,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Tarif de vente'),
+                items: [
+                  for (final choice in SaleTariff.values)
+                    DropdownMenuItem(value: choice, child: Text(choice.label)),
+                ],
+                onChanged: (value) {
+                  if (value != null) setLines(() => tariff = value);
+                },
+              ),
             for (final line in lines) lineFields(line, setLines),
             Align(
               alignment: Alignment.centerLeft,
@@ -335,7 +831,6 @@ class SalesScreen extends StatelessWidget {
       workflowText('Notes', (value) => notes = value),
     ], () async {
       await sales.createDocument(
-        number: number,
         type: isSale ? 'SALE' : 'QUOTE',
         customerId: customer,
         locationId: isSale ? sale.location : null,
@@ -354,7 +849,13 @@ class SalesScreen extends StatelessWidget {
         ],
       );
     });
-    if (saved) reload();
+    if (saved) {
+      if (initialCart != null && mounted) setState(_cart.clear);
+      DefaultTabController.maybeOf(context)?.animateTo(1);
+      widget.onTabChanged?.call(1);
+      reload();
+    }
+    return saved;
   }
 
   Future<void> _openDocument(BuildContext context, SalesRepository sales,
@@ -451,7 +952,7 @@ class SalesScreen extends StatelessWidget {
             TextButton(
                 onPressed: () => Navigator.pop(dialog),
                 child: const Text('Fermer')),
-            if (isSale && canAct)
+            if (isSale && canAct && !widget.simplified)
               OutlinedButton(
                 onPressed: () => Navigator.pop(
                     dialog, hasReservation ? 'RELEASE' : 'RESERVE'),
@@ -490,12 +991,14 @@ class SalesScreen extends StatelessWidget {
         return;
       }
       if (act == 'RETURN' && pos != null) {
-        if (await PosDialogs(pos).customerReturn(context, doc, lines)) reload();
+        if (await PosDialogs(pos, simplified: widget.simplified)
+            .customerReturn(context, doc, lines)) reload();
         return;
       }
       if (isSale) {
         if (pos != null) {
-          if (await PosDialogs(pos).checkout(context, doc)) reload();
+          if (await PosDialogs(pos, simplified: widget.simplified)
+              .checkout(context, doc)) reload();
           return;
         }
         if (await workflowForm(
@@ -509,17 +1012,14 @@ class SalesScreen extends StatelessWidget {
             submitLabel: 'Valider')) reload();
         return;
       }
-      var number = '';
       final sale = _SaleSettings(data.locations);
       if (await workflowForm(context, 'Convertir en vente', [
-        workflowText('Numéro de vente', (value) => number = value,
-            required: true),
+        const Text('Le numéro de vente sera généré automatiquement.'),
         if (tariff != null) Text('Tarif du devis · ${tariff.label}'),
         ...sale.fields(includeChannel: tariff == null),
       ], () async {
         await sales.convertQuoteToSale(
             quoteId: id,
-            saleNumber: number,
             locationId: sale.location!,
             channel: tariff == null ? sale.channel : null,
             paymentMode: sale.mode);

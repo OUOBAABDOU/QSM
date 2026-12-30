@@ -160,7 +160,7 @@ class _QsmAppState extends State<QsmApp> {
     final session = _session;
     final app = MaterialApp(
       key: ValueKey((session, _restoring)),
-      title: 'QSM - Quincaillerie Stock Manager',
+      title: 'Logiciel de gestion de stock',
       debugShowCheckedModeBanner: false,
       theme: QsmTheme.light,
       locale: const Locale('fr', 'BF'),
@@ -173,7 +173,8 @@ class _QsmAppState extends State<QsmApp> {
               : !AppDatabase.instance.isOpen
                   ? const Scaffold(
                       body: Center(
-                          child: Text('Base indisponible. Relancez QSM.')))
+                          child: Text(
+                              'Base indisponible. Relancez le logiciel de gestion de stock.')))
                   : session == null
                       ? SignInScreen(
                           security: _security,

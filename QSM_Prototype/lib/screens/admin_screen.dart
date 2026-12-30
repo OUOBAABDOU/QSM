@@ -1,8 +1,11 @@
 import 'dart:io';
+import 'dart:convert';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../data/operation_transaction.dart';
 import '../data/security_repository.dart';
 import '../data/commercial_document_repository.dart';
 import '../data/local_backup_repository.dart';
@@ -13,15 +16,24 @@ import '../models/commercial_document.dart';
 import '../widgets/password_field.dart';
 import '../widgets/save_dialog.dart';
 import '../widgets/workflow_widgets.dart';
+import 'audit_log_screen.dart';
+import 'experience_settings_screen.dart';
 import 'import_screen.dart';
 import 'local_backup_screen.dart';
 import 'mobile_host_screen.dart';
 import 'store_control_screen.dart';
 import 'store_devices_screen.dart';
+import 'activity_configuration_screen.dart';
+import 'privacy_rules_screen.dart';
 
 class AdminScreen extends StatelessWidget {
-  const AdminScreen({super.key, required this.session, this.onRestoreBackup});
+  const AdminScreen(
+      {super.key,
+      required this.session,
+      this.onRestoreBackup,
+      this.advancedAccess = false});
   final QsmSession session;
+  final bool advancedAccess;
   final Future<void> Function(PreparedLocalBackup)? onRestoreBackup;
 
   SecurityRepository get _security => session.repository;
@@ -34,17 +46,27 @@ class AdminScreen extends StatelessWidget {
           session.can('users.manage')
               ? _security.users(session)
               : Future.value(<DatabaseRow>[]),
-          session.can('audit.read')
-              ? _security.auditLog(session)
+          session.can('users.manage')
+              ? _security.activeSessions(session)
               : Future.value(<DatabaseRow>[]),
         ).wait,
         content: (context, data, reload) {
-          final (users, journal) = data;
+          final (users, activeSessions) = data;
           final restore = onRestoreBackup;
           return workflowList([
+            workflowAction(
+                'Confidentialité et règles d’usage',
+                Icons.privacy_tip_outlined,
+                () => Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => const PrivacyRulesScreen()))),
+            workflowAction('Mon compte', Icons.account_circle_outlined,
+                () => _manageOwnAccount(context, reload)),
             if (session.can('users.manage'))
               workflowAction('Nouveau compte', Icons.person_add_outlined,
                   () => _employee(context, reload)),
+            if (session.can('users.manage'))
+              workflowAction('Sessions actives', Icons.devices_other_outlined,
+                  () => _viewActiveSessions(context, reload)),
             if (session.can('roles.manage'))
               workflowAction(
                   'Permissions des rôles',
@@ -52,6 +74,22 @@ class AdminScreen extends StatelessWidget {
                   () => Navigator.of(context).push(MaterialPageRoute<void>(
                       builder: (_) => _RoleScreen(session: session)))),
             if (session.can('settings.manage'))
+              workflowAction(
+                  'Configuration de l’activité',
+                  Icons.tune,
+                  () => Navigator.of(context).push(MaterialPageRoute<void>(
+                        builder: (_) =>
+                            ActivityConfigurationScreen(session: session),
+                      ))),
+            if (session.can('settings.manage'))
+              workflowAction(
+                  'Interface et modules',
+                  Icons.storefront_outlined,
+                  () => Navigator.of(context).push(MaterialPageRoute<void>(
+                        builder: (_) =>
+                            ExperienceSettingsScreen(session: session),
+                      ))),
+            if (advancedAccess && session.can('settings.manage'))
               workflowAction('Seuils d’approbation', Icons.settings_outlined,
                   () => _settings(context, reload)),
             if (session.can('settings.manage'))
@@ -65,12 +103,16 @@ class AdminScreen extends StatelessWidget {
                   builder: (_) => StoreDevicesScreen(session: session),
                 )),
               ),
-            if (Platform.isAndroid && session.can('settings.manage'))
-              workflowAction('Téléphone hôte', Icons.wifi_tethering,
+            if (advancedAccess &&
+                Platform.isAndroid &&
+                session.can('settings.manage'))
+              workflowAction(
+                  'Téléphone hôte',
+                  Icons.wifi_tethering,
                   () => Navigator.of(context).push(MaterialPageRoute<void>(
                         builder: (_) => MobileHostScreen(session: session),
                       ))),
-            if (session.can(manageStoreSyncPermission))
+            if (advancedAccess && session.can(manageStoreSyncPermission))
               workflowAction(
                   'Synchronisation du magasin',
                   Icons.sync_problem_outlined,
@@ -97,9 +139,42 @@ class AdminScreen extends StatelessWidget {
                 )),
               ),
             if (session.can('audit.read'))
-              workflowAction('Vérifier le journal', Icons.fact_check_outlined,
-                  () => _verifyJournal(context)),
+              workflowAction(
+                  'Journal d’audit détaillé',
+                  Icons.fact_check_outlined,
+                  () => Navigator.of(context).push(MaterialPageRoute<void>(
+                        builder: (_) => AuditLogScreen(session: session),
+                      ))),
+            if (session.can('audit.read'))
+              workflowAction('Vérifier l’intégrité du journal',
+                  Icons.verified_outlined, () => _verifyJournal(context)),
           ], [
+            if (activeSessions.isNotEmpty) ...[
+              const Divider(),
+              Text('Sessions actives (${activeSessions.length})',
+                  style: Theme.of(context).textTheme.titleMedium),
+              for (final s in activeSessions)
+                ListTile(
+                  leading: const Icon(Icons.smartphone),
+                  title: Text(s['display_name'] as String),
+                  subtitle: Text([
+                    s['username'],
+                    s['device_label'],
+                    s['platform'],
+                    _formatDate(s['created_at'] as String),
+                  ].whereType<String>().join(' · ')),
+                  trailing: s['token_hash'] == sha256Text(session.token)
+                      ? const Icon(Icons.circle, size: 8, color: Colors.green)
+                      : IconButton(
+                          icon: const Icon(Icons.logout),
+                          tooltip: 'Révoquer cette session',
+                          onPressed: () => _revokeSession(context, s, reload),
+                        ),
+                ),
+            ],
+            const Divider(),
+            Text('Comptes utilisateurs',
+                style: Theme.of(context).textTheme.titleMedium),
             for (final user in users)
               ListTile(
                 title: Text(user['display_name'] as String),
@@ -112,19 +187,6 @@ class AdminScreen extends StatelessWidget {
                             onChanged: (active) =>
                                 _setActive(context, user, active, reload)),
               ),
-            if (session.can('audit.read')) ...[
-              const Divider(),
-              Text('Journal d’audit',
-                  style: Theme.of(context).textTheme.titleMedium),
-              for (final event in journal)
-                ListTile(
-                    title: Text(event['action'] as String),
-                    subtitle: Text([
-                      event['actor_name'],
-                      event['entity_type'],
-                      event['created_at']
-                    ].whereType<String>().join(' · '))),
-            ],
           ]);
         },
       );
@@ -151,8 +213,10 @@ class AdminScreen extends StatelessWidget {
       var name = identity.name;
       var address = identity.address;
       var phone = identity.phone;
+      var email = identity.email;
       var taxId = identity.taxId;
       var currency = identity.currency;
+      var logoBase64 = identity.logoBase64;
       await workflowForm(
           context,
           'Identité commerciale',
@@ -162,18 +226,103 @@ class AdminScreen extends StatelessWidget {
             workflowText('Adresse', (value) => address = value,
                 initial: address),
             workflowText('Téléphone', (value) => phone = value, initial: phone),
+            workflowText('E-mail', (value) => email = value, initial: email),
             workflowText('Numéro IFU', (value) => taxId = value,
                 initial: taxId),
             workflowText('Devise des documents (XOF, par exemple)',
                 (value) => currency = value.toUpperCase(),
                 initial: currency, required: true),
+            StatefulBuilder(builder: (context, updateLogo) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(children: [
+                    if (logoBase64.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 12),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.memory(
+                            base64Decode(logoBase64),
+                            width: 52,
+                            height: 52,
+                            fit: BoxFit.contain,
+                            errorBuilder: (_, __, ___) => const Icon(
+                                Icons.broken_image_outlined),
+                          ),
+                        ),
+                      )
+                    else
+                      const Padding(
+                        padding: EdgeInsets.only(right: 12),
+                        child: Icon(Icons.storefront_outlined, size: 36),
+                      ),
+                    Expanded(
+                      child: Text(logoBase64.isEmpty
+                          ? 'Aucun logo sélectionné'
+                          : 'Logo de la boutique'),
+                    ),
+                    TextButton.icon(
+                      onPressed: () async {
+                        final result = await FilePicker.pickFiles(
+                          type: FileType.custom,
+                          allowedExtensions: ['png', 'jpg', 'jpeg'],
+                        );
+                        if (result.isEmpty) return;
+                        final bytes = await result.single.readAsBytes();
+                        if (bytes.length > 1024 * 1024) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                  content: Text(
+                                      'Choisis un logo de 1 Mo maximum.')),
+                            );
+                          }
+                          return;
+                        }
+                        final isPng = bytes.length >= 8 &&
+                            bytes[0] == 0x89 &&
+                            bytes[1] == 0x50 &&
+                            bytes[2] == 0x4e &&
+                            bytes[3] == 0x47;
+                        final isJpeg = bytes.length >= 3 &&
+                            bytes[0] == 0xff &&
+                            bytes[1] == 0xd8 &&
+                            bytes[2] == 0xff;
+                        if (!isPng && !isJpeg) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                  content: Text(
+                                      'Le logo doit être une image PNG ou JPEG.')),
+                            );
+                          }
+                          return;
+                        }
+                        updateLogo(() => logoBase64 = base64Encode(bytes));
+                      },
+                      icon: const Icon(Icons.upload_file_outlined),
+                      label: const Text('Choisir'),
+                    ),
+                    if (logoBase64.isNotEmpty)
+                      IconButton(
+                        tooltip: 'Retirer le logo',
+                        onPressed: () => updateLogo(() => logoBase64 = ''),
+                        icon: const Icon(Icons.delete_outline),
+                      ),
+                  ]),
+                ],
+              );
+            }),
           ],
           () => repository.saveSettings(BusinessIdentity(
                 name: name,
                 address: address,
                 phone: phone,
+                email: email,
                 taxId: taxId,
                 currency: currency,
+                logoBase64: logoBase64,
               )));
     } catch (error) {
       workflowError(context, error);
@@ -188,13 +337,11 @@ class AdminScreen extends StatelessWidget {
               .query('qsm_roles', where: "code != 'OWNER'", orderBy: 'label'),
           (row) => row['label'] as String);
       if (!context.mounted) return;
-      var user = '', name = '', password = '', role = 'VIEWER';
+      var name = '', password = '', role = 'VIEWER';
       if (await workflowForm(
           context,
           'Nouveau compte',
           [
-            workflowText('Identifiant', (value) => user = value,
-                required: true),
             workflowText('Nom affiché', (value) => name = value,
                 required: true),
             workflowSelect('Rôle', roles, (value) => role = value!,
@@ -205,10 +352,7 @@ class AdminScreen extends StatelessWidget {
                 onSaved: (value) => password = value!),
           ],
           () => _security.createEmployee(session,
-              username: user,
-              displayName: name,
-              password: password,
-              role: role))) reload();
+              displayName: name, password: password, role: role))) reload();
     } catch (error) {
       workflowError(context, error);
     }
@@ -266,6 +410,86 @@ class AdminScreen extends StatelessWidget {
               }))) reload();
     } catch (error) {
       workflowError(context, error);
+    }
+  }
+
+  Future<void> _manageOwnAccount(
+      BuildContext context, VoidCallback reload) async {
+    try {
+      var currentPassword = '', newPassword = '';
+      if (await workflowForm(
+          context,
+          'Gérer mon compte',
+          [
+            Text(session.displayName),
+            Text('Identifiant: ${session.userId}'),
+            const SizedBox(height: 16),
+            QsmPasswordField(
+                validator: requiredText,
+                labelText: 'Mot de passe actuel',
+                onSaved: (value) => currentPassword = value!),
+            QsmPasswordField(
+                validator: requiredText,
+                labelText: 'Nouveau mot de passe',
+                onSaved: (value) => newPassword = value!),
+          ],
+          () => _security.changePassword(session, currentPassword, newPassword),
+          submitLabel: 'Changer le mot de passe')) reload();
+    } catch (error) {
+      workflowError(context, error);
+    }
+  }
+
+  Future<void> _viewActiveSessions(
+      BuildContext context, VoidCallback reload) async {
+    try {
+      final sessions = await _security.activeSessions(session);
+      if (!context.mounted) return;
+      await workflowDetails(context, 'Sessions actives (${sessions.length})', [
+        for (final s in sessions)
+          ListTile(
+            leading: const Icon(Icons.smartphone),
+            title: Text(s['display_name'] as String),
+            subtitle: Text([
+              s['username'],
+              s['device_label'],
+              s['platform'],
+              _formatDate(s['created_at'] as String),
+            ].whereType<String>().join(' · ')),
+            trailing: s['token_hash'] == sha256Text(session.token)
+                ? const Icon(Icons.circle, size: 8, color: Colors.green)
+                : IconButton(
+                    icon: const Icon(Icons.logout),
+                    tooltip: 'Révoquer cette session',
+                    onPressed: () => _revokeSession(context, s, reload),
+                  ),
+          ),
+      ]);
+    } catch (error) {
+      workflowError(context, error);
+    }
+  }
+
+  Future<void> _revokeSession(BuildContext context, DatabaseRow sessionData,
+      VoidCallback reload) async {
+    if (await workflowForm(
+        context,
+        'Révoquer cette session ?',
+        [
+          Text(sessionData['display_name'] as String),
+          Text(sessionData['device_label'] as String),
+          const Text('L’utilisateur devra se reconnecter.'),
+        ],
+        () => _security.revokeSession(session, sessionData['id'] as String),
+        submitLabel: 'Révoquer')) reload();
+  }
+
+  String _formatDate(String isoDate) {
+    try {
+      final date = DateTime.parse(isoDate);
+      return '${date.day}/${date.month}/${date.year} ${date.hour}:${date.minute.toString().padLeft(2, '0')}';
+    } catch (_) {
+      return isoDate;
     }
   }
 }

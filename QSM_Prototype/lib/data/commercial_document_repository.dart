@@ -38,6 +38,19 @@ class CommercialDocumentRepository {
     }
     await _db.transaction((txn) async {
       await session.check('settings.manage', executor: txn);
+      final previous = await _identity(txn);
+      if (previous.currency != identity.currency) {
+        final used = await txn.rawQuery('''
+          SELECT 1 FROM stock_movements
+          UNION ALL SELECT 1 FROM sales_documents WHERE status = 'VALIDATED'
+          UNION ALL SELECT 1 FROM cash_transactions
+          LIMIT 1
+        ''');
+        if (used.isNotEmpty) {
+          throw StateError(
+              'La devise ne peut plus être modifiée après une opération validée.');
+        }
+      }
       await txn.insert(
         'qsm_settings',
         {'key': _identityKey, 'value': jsonEncode(identity.toJson())},

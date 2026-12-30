@@ -3,7 +3,7 @@ from hashlib import sha256
 from secrets import token_urlsafe
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pwdlib import PasswordHash
 from pydantic import StringConstraints
@@ -14,6 +14,7 @@ from app.errors import problem
 from app.models import AuthSession, DevicePairingCode, User
 from app.schemas import AccessToken, LoginInput, RequestBody
 from app.services.events import audit
+from app.services.auth_limits import check_auth_limit
 
 
 router = APIRouter(prefix="/auth", tags=["Identification"])
@@ -72,7 +73,8 @@ StockManager = Annotated[User, Depends(require_stock_manager)]
 
 
 @router.post("/login", response_model=AccessToken)
-def login(body: LoginInput, db: Db) -> AccessToken:
+def login(body: LoginInput, db: Db, request: Request) -> AccessToken:
+    check_auth_limit(db, request, "password", 30)
     user = db.scalar(select(User).where(User.login == body.login))
     valid = passwords.verify(
         body.password.get_secret_value(),
@@ -105,7 +107,8 @@ class PairingInput(RequestBody):
 
 
 @router.post("/pairing", response_model=AccessToken)
-def pairing_login(body: PairingInput, db: Db) -> AccessToken:
+def pairing_login(body: PairingInput, db: Db, request: Request) -> AccessToken:
+    check_auth_limit(db, request, "pairing", 15)
     digest = sha256(body.code.replace("-", "").upper().encode("ascii")).hexdigest()
     grant = db.scalar(
         select(DevicePairingCode)
@@ -151,5 +154,21 @@ def logout(db: Db, credentials: Credentials, actor: Actor) -> Response:
             )
         )
         db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/logout-others", status_code=204)
+def logout_other_sessions(db: Db, credentials: Credentials, actor: Owner) -> Response:
+    if credentials is None:
+        raise problem(401, "SESSION_REQUIRED", "Connecte-toi au serveur de vente QSM.")
+    current_hash = token_hash(credentials.credentials)
+    revoked = db.execute(
+        delete(AuthSession).where(
+            AuthSession.user_id == actor.id,
+            AuthSession.token_hash != current_hash,
+        )
+    ).rowcount or 0
+    audit(db, actor, "auth.other_sessions_revoked", actor.id, count=revoked)
+    db.commit()
     return Response(status_code=204)
 

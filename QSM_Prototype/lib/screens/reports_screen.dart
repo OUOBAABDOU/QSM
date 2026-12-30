@@ -20,8 +20,13 @@ typedef _ReportData = (
   DashboardReport,
   int?,
   List<DatabaseRow>,
-  List<DatabaseRow>
+  List<DatabaseRow>,
+  List<_DailySales>,
+  List<_ProfitRow>
 );
+
+typedef _DailySales = ({DateTime day, int amountMinor});
+typedef _ProfitRow = ({String productName, int marginMinor});
 
 class ReportsScreen extends StatefulWidget {
   const ReportsScreen({super.key, required this.session});
@@ -51,14 +56,105 @@ class _ReportsScreenState extends State<ReportsScreen> {
         _source.expenses(_period, _location),
         _source.movements(_period, _location),
         StockRepository().locations(),
+        _loadDailySales(),
+        _loadProfitability(),
       ).wait;
+
+  Future<List<_DailySales>> _loadDailySales() async {
+    if (!widget.session.can('reports.financial.read')) return const [];
+    await widget.session.check('reports.financial.read');
+    final today = DateUtils.dateOnly(DateTime.now());
+    final first = today.subtract(const Duration(days: 6));
+    final exclusive = today.add(const Duration(days: 1));
+    final start = _date(first), end = _date(exclusive);
+    final rows = await widget.session.repository.db.rawQuery('''
+      SELECT substr(COALESCE(validated_at, document_date), 1, 10) AS day,
+        COALESCE(SUM(CAST(ROUND(grand_total * 100) AS INTEGER)), 0) AS amount
+      FROM sales_documents
+      WHERE document_type = 'SALE' AND status = 'VALIDATED'
+        AND substr(COALESCE(validated_at, document_date), 1, 10) >= ?
+        AND substr(COALESCE(validated_at, document_date), 1, 10) < ?
+        AND (? IS NULL OR location_id = ?)
+      GROUP BY day
+    ''', [start, end, _location, _location]);
+    final amounts = {
+      for (final row in rows) row['day'] as String: row['amount'] as int,
+    };
+    return [
+      for (var offset = 0; offset < 7; offset++)
+        (
+          day: first.add(Duration(days: offset)),
+          amountMinor: amounts[_date(first.add(Duration(days: offset)))] ?? 0,
+        ),
+    ];
+  }
+
+  Future<List<_ProfitRow>> _loadProfitability() async {
+    if (!widget.session.can('reports.financial.read')) return const [];
+    await widget.session.check('reports.financial.read');
+    final rows = await widget.session.repository.db.rawQuery('''
+      WITH returns AS (
+        SELECT r.sale_line_id,
+          SUM(CAST(ROUND(r.quantity *
+            ((l.line_subtotal - l.line_discount) / NULLIF(l.quantity, 0) - l.unit_cost_at_sale)
+            * 100) AS INTEGER)) AS margin_minor
+        FROM sale_returns r
+        JOIN sales_document_lines l ON l.id = r.sale_line_id
+        JOIN sales_documents d ON d.id = l.document_id
+        WHERE substr(r.created_at, 1, 10) >= ? AND substr(r.created_at, 1, 10) < ?
+          AND (? IS NULL OR d.location_id = ?)
+          AND l.unit_cost_at_sale IS NOT NULL
+        GROUP BY r.sale_line_id
+      )
+      SELECT p.name,
+        CAST(ROUND(SUM(CASE WHEN l.unit_cost_at_sale IS NULL THEN 0
+          ELSE l.line_subtotal - l.line_discount - l.quantity * l.unit_cost_at_sale
+        END) * 100) AS INTEGER) - COALESCE(SUM(r.margin_minor), 0) AS margin_minor,
+        SUM(CASE WHEN l.unit_cost_at_sale IS NULL THEN 1 ELSE 0 END) AS missing_costs
+      FROM sales_document_lines l
+      JOIN sales_documents d ON d.id = l.document_id
+      JOIN products p ON p.id = l.product_id
+      LEFT JOIN returns r ON r.sale_line_id = l.id
+      WHERE d.document_type = 'SALE' AND d.status = 'VALIDATED'
+        AND substr(COALESCE(d.validated_at, d.document_date), 1, 10) >= ?
+        AND substr(COALESCE(d.validated_at, d.document_date), 1, 10) < ?
+        AND (? IS NULL OR d.location_id = ?)
+      GROUP BY p.id, p.name
+      HAVING missing_costs = 0
+      ORDER BY margin_minor DESC, p.name
+      LIMIT 5
+    ''', [
+      _date(_from),
+      _date(_last.add(const Duration(days: 1))),
+      _location,
+      _location,
+      _date(_from),
+      _date(_last.add(const Duration(days: 1))),
+      _location,
+      _location,
+    ]);
+    return [
+      for (final row in rows)
+        (
+          productName: row['name'] as String,
+          marginMinor: row['margin_minor'] as int,
+        ),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) => WorkflowPage<_ReportData>(
         title: 'Tableau de bord et rapports',
         load: _load,
         content: (context, data, reload) {
-          final (report, expenses, movements, locations) = data;
+          final (
+            report,
+            expenses,
+            movements,
+            locations,
+            dailySales,
+            profitRows
+          ) = data;
           final sales = report.sales;
           final previous = report.previousSales;
           final variation = sales != null && previous != null
@@ -98,31 +194,89 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 salesVariationPercent: variation,
               ),
             ),
+            if (dailySales.isNotEmpty) ...[
+              const SizedBox(height: 20),
+              _SevenDaySalesChart(rows: dailySales),
+            ],
             if (report.bestSellers case final List<ProductSalesRow> rows
                 when rows.isNotEmpty) ...[
-              const Divider(),
-              Text('Produits vendus',
-                  style: Theme.of(context).textTheme.titleMedium),
-              for (final row in rows)
-                ListTile(
-                    title: Text(row.productName),
-                    subtitle: Text(quantityText(row.quantityMinor /
-                        SqliteReportingSource.quantityScale)),
-                    trailing: Text(QsmMoneyFormatter.formatMinor(
-                      row.salesAmountMinor,
+              const SizedBox(height: 20),
+              _RankedProductsCard(
+                title: 'Top 5 · produits vendus',
+                rows: [
+                  for (final row in rows.take(5))
+                    (
+                      name: row.productName,
+                      detail: quantityText(row.quantityMinor /
+                          SqliteReportingSource.quantityScale),
+                      amountMinor: row.salesAmountMinor,
                       currencyCode: row.currencyCode,
-                    ))),
+                    ),
+                ],
+              ),
             ],
+            if (profitRows.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              _RankedProductsCard(
+                title: 'Top 5 · produits les plus rentables',
+                rows: [
+                  for (final row in profitRows)
+                    (
+                      name: row.productName,
+                      detail: 'Marge calculée sur le coût enregistré',
+                      amountMinor: row.marginMinor,
+                      currencyCode: SqliteReportingSource.currency,
+                    ),
+                ],
+              ),
+            ] else if (widget.session.can('reports.financial.read'))
+              const ListTile(
+                leading: Icon(Icons.info_outline),
+                title: Text('Rentabilité non disponible'),
+                subtitle: Text(
+                    'Les produits sans coût enregistré ne sont pas classés.'),
+              ),
             const Divider(),
             Text('Alertes de stock',
                 style: Theme.of(context).textTheme.titleMedium),
             if (report.stockAlerts?.isEmpty ?? true)
               const ListTile(title: Text('Aucune alerte sur les seuils.')),
             for (final row in report.stockAlerts ?? <StockAlertRow>[])
-              ListTile(
-                title: Text('${row.productName} · ${row.locationName}'),
-                subtitle: Text(
-                    'Disponible ${quantityText(row.availableQuantityMinor / SqliteReportingSource.quantityScale)} ${row.unit}'),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ListTile(
+                        title: Text('${row.productName} · ${row.locationName}'),
+                        subtitle: Text(
+                            'Disponible ${quantityText(row.availableQuantityMinor / SqliteReportingSource.quantityScale)} ${row.unit} · seuil ${quantityText(row.minimumQuantityMinor / SqliteReportingSource.quantityScale)} ${row.unit}'),
+                        leading: Icon(
+                          row.availableQuantityMinor <= 0
+                              ? Icons.error_outline
+                              : Icons.warning_amber_rounded,
+                          color: row.availableQuantityMinor <= 0
+                              ? const Color(0xFFDC2626)
+                              : const Color(0xFFF59E0B),
+                        ),
+                      ),
+                      if (row.availableQuantityMinor <=
+                          row.minimumQuantityMinor)
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                            child: FilledButton.tonalIcon(
+                              onPressed: () => _restock(context, row, reload),
+                              icon: const Icon(Icons.add_box_outlined),
+                              label: const Text('Réapprovisionner'),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
             if (movements.isNotEmpty) ...[
               const Divider(),
@@ -137,6 +291,60 @@ class _ReportsScreenState extends State<ReportsScreen> {
           ]);
         },
       );
+
+  Future<void> _restock(
+      BuildContext context, StockAlertRow row, VoidCallback reload) async {
+    var quantity = ((row.minimumQuantityMinor - row.availableQuantityMinor) /
+            SqliteReportingSource.quantityScale)
+        .ceilToDouble();
+    if (quantity <= 0) quantity = 1;
+    var reference = '';
+    var note = '';
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => SaveDialog(
+        title: 'Réapprovisionner ${row.productName}',
+        submitLabel: 'Enregistrer l’entrée',
+        permission: 'stock.adjust',
+        onSave: () => StockRepository().receive(
+          productId: row.productId,
+          locationId: row.locationId,
+          quantity: quantity,
+          reference: reference.trim().isEmpty ? null : reference.trim(),
+          note: note.trim().isEmpty ? null : note.trim(),
+          actor: widget.session,
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 12,
+          children: [
+            Text('Emplacement · ${row.locationName}'),
+            TextFormField(
+              initialValue: quantityText(quantity),
+              decoration: InputDecoration(labelText: 'Quantité (${row.unit})'),
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              validator: positiveQuantity,
+              onSaved: (value) => quantity = parseDecimal(value)!,
+            ),
+            TextFormField(
+              decoration:
+                  const InputDecoration(labelText: 'Référence (facultative)'),
+              onSaved: (value) => reference = value?.trim() ?? '',
+            ),
+            TextFormField(
+              decoration:
+                  const InputDecoration(labelText: 'Note (facultative)'),
+              onSaved: (value) => note = value?.trim() ?? '',
+            ),
+          ],
+        ),
+      ),
+    );
+    if (saved == true && context.mounted) reload();
+  }
 
   Future<void> _filters(BuildContext context, List<DatabaseRow> locations,
       VoidCallback reload) async {
@@ -191,4 +399,118 @@ class _ReportsScreenState extends State<ReportsScreen> {
       workflowError(context, error);
     }
   }
+}
+
+class _SevenDaySalesChart extends StatelessWidget {
+  const _SevenDaySalesChart({required this.rows});
+
+  final List<_DailySales> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    final maximum = rows.fold<int>(
+        0, (value, row) => row.amountMinor > value ? row.amountMinor : value);
+    final text = Theme.of(context).textTheme;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Ventes enregistrées · 7 jours', style: text.titleMedium),
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 152,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  for (final row in rows)
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Tooltip(
+                          message:
+                              '${MaterialLocalizations.of(context).formatFullDate(row.day)} · ${QsmMoneyFormatter.formatMinor(row.amountMinor, currencyCode: SqliteReportingSource.currency)}',
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              Container(
+                                width: 28,
+                                height: maximum == 0
+                                    ? 4
+                                    : (96 * row.amountMinor / maximum)
+                                        .clamp(4, 96)
+                                        .toDouble(),
+                                decoration: BoxDecoration(
+                                  color: row.amountMinor == 0
+                                      ? Theme.of(context)
+                                          .colorScheme
+                                          .surfaceContainerHighest
+                                      : Theme.of(context).colorScheme.primary,
+                                  borderRadius: const BorderRadius.vertical(
+                                    top: Radius.circular(6),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 7),
+                              Text(
+                                MaterialLocalizations.of(context)
+                                    .formatCompactDate(row.day),
+                                maxLines: 1,
+                                overflow: TextOverflow.clip,
+                                style: text.labelSmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RankedProductsCard extends StatelessWidget {
+  const _RankedProductsCard({required this.title, required this.rows});
+
+  final String title;
+  final List<
+      ({
+        String name,
+        String detail,
+        int amountMinor,
+        String currencyCode,
+      })> rows;
+
+  @override
+  Widget build(BuildContext context) => Card(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+              child:
+                  Text(title, style: Theme.of(context).textTheme.titleMedium),
+            ),
+            for (var index = 0; index < rows.length; index++)
+              ListTile(
+                leading: CircleAvatar(
+                  radius: 16,
+                  child: Text('${index + 1}',
+                      style: Theme.of(context).textTheme.labelMedium),
+                ),
+                title: Text(rows[index].name),
+                subtitle: Text(rows[index].detail),
+                trailing: Text(QsmMoneyFormatter.formatMinor(
+                    rows[index].amountMinor,
+                    currencyCode: rows[index].currencyCode)),
+              ),
+          ],
+        ),
+      );
 }

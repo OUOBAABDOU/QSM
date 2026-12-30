@@ -9,8 +9,8 @@ abstract final class QsmTheme {
     const rounded = BorderRadius.all(Radius.circular(12));
     const tableLabel = TextStyle(fontWeight: FontWeight.w600, fontSize: 13);
     final colors = ColorScheme.fromSeed(
-      seedColor: QsmColors.navy,
-      primary: QsmColors.navy,
+      seedColor: const Color(0xFF2563EB),
+      primary: const Color(0xFF2563EB),
       onPrimary: Colors.white,
       primaryContainer: const Color(0xFFE3EEFC),
       onPrimaryContainer: QsmColors.navy,
@@ -32,6 +32,7 @@ abstract final class QsmTheme {
     );
     final base = ThemeData(
       useMaterial3: true,
+      fontFamily: 'QsmRoboto',
       colorScheme: colors,
       scaffoldBackgroundColor: QsmColors.canvas,
       materialTapTargetSize: MaterialTapTargetSize.padded,
@@ -45,12 +46,24 @@ abstract final class QsmTheme {
 
     return base.copyWith(
       textTheme: text.copyWith(
+        bodyLarge: text.bodyLarge?.copyWith(
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+        bodyMedium: text.bodyMedium?.copyWith(
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+        titleMedium: text.titleMedium?.copyWith(
+          fontFeatures: const [FontFeature.tabularFigures()],
+          fontWeight: FontWeight.w600,
+        ),
+        titleLarge: text.titleLarge?.copyWith(
+          fontFeatures: const [FontFeature.tabularFigures()],
+          fontWeight: FontWeight.w700,
+        ),
         headlineMedium:
             text.headlineMedium?.copyWith(fontWeight: FontWeight.w700),
         headlineSmall:
             text.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
-        titleLarge: text.titleLarge?.copyWith(fontWeight: FontWeight.w700),
-        titleMedium: text.titleMedium?.copyWith(fontWeight: FontWeight.w600),
         bodySmall: text.bodySmall?.copyWith(color: QsmColors.muted),
         labelLarge: text.labelLarge?.copyWith(fontWeight: FontWeight.w600),
       ),
@@ -131,7 +144,7 @@ abstract final class QsmTheme {
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: QsmColors.surface,
         surfaceTintColor: Colors.transparent,
-        indicatorColor: colors.primaryContainer,
+        indicatorColor: const Color(0xFFEAF1FF),
         height: 72,
         labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
         iconTheme: WidgetStateProperty.resolveWith(

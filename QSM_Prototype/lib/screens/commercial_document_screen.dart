@@ -1,6 +1,7 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../core/share_text.dart';
 import '../data/commercial_document_repository.dart';
 import '../data/money.dart';
 import '../data/security_repository.dart';
@@ -40,6 +41,8 @@ class _CommercialDocumentScreen extends StatelessWidget {
         content: (context, document, reload) => workflowList([
           workflowAction('Enregistrer le PDF', Icons.picture_as_pdf_outlined,
               () => _save(context, document)),
+          workflowAction('Partager le document', Icons.share_outlined,
+              () => _share(context, document)),
         ], [
           ListTile(
             title: Text(document.number),
@@ -56,6 +59,33 @@ class _CommercialDocumentScreen extends StatelessWidget {
             ),
         ]),
       );
+
+  Future<void> _share(BuildContext context, CommercialDocument document) async {
+    try {
+      await repository.session.check('documents.issue');
+      await repository.session.check(kind.sourcePermission);
+      final text = [
+        '${document.kind.title} ${document.number}',
+        '${document.issuer.name} · ${document.issuedOn}',
+        for (final field in document.fields.entries)
+          '${field.key} · ${field.value}',
+        for (final total in document.totals.entries)
+          '${total.key} · ${formatAmount(total.value)} ${document.issuer.currency}',
+      ].join('\n');
+      final pdfBytes = await buildCommercialDocumentPdf(document);
+      final sharedPdf = await sharePdfFile(pdfBytes, '${document.number}.pdf');
+      final shared = sharedPdf || await shareOrCopyText(text);
+      if (!shared && context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Document copié.')));
+      } else if (sharedPdf && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('PDF prêt à partager.')));
+      }
+    } catch (error) {
+      workflowError(context, error);
+    }
+  }
 
   Future<void> _save(BuildContext context, CommercialDocument document) async {
     try {

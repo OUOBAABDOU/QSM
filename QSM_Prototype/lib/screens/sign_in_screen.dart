@@ -4,8 +4,11 @@ import 'package:flutter/material.dart';
 
 import '../core/network/mobile_store_invitation.dart';
 import '../data/mobile_store_protocol.dart';
+import '../data/experience_repository.dart';
+import 'activity_configuration_screen.dart';
 import '../data/security_repository.dart';
 import '../data/store_join.dart';
+import 'privacy_rules_screen.dart';
 import '../widgets/barcode_scan_button.dart';
 import '../widgets/password_field.dart';
 import '../widgets/save_dialog.dart';
@@ -30,7 +33,39 @@ class _SignInScreenState extends State<SignInScreen> {
   final _name = TextEditingController();
   final _password = TextEditingController();
   bool _waiting = false;
+  bool _rememberedLoaded = false;
+  bool _changeAccount = false;
+  List<LoginAccount> _availableAccounts = const [];
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRememberedUsername();
+  }
+
+  Future<void> _loadRememberedUsername() async {
+    try {
+      final (username, accounts) = await (
+        widget.security.rememberedUsername(),
+        widget.security.activeAccounts(),
+      ).wait;
+      if (!mounted) return;
+      setState(() {
+        _availableAccounts = accounts;
+        _rememberedLoaded = true;
+        final rememberedIsActive = accounts.any((a) => a.username == username);
+        final selected = rememberedIsActive
+            ? username
+            : accounts.length == 1
+                ? accounts.single.username
+                : null;
+        if (selected != null) _username.text = selected;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _rememberedLoaded = true);
+    }
+  }
 
   @override
   void dispose() {
@@ -42,16 +77,21 @@ class _SignInScreenState extends State<SignInScreen> {
 
   Future<void> _submit(bool setup) async {
     if (_waiting || !_form.currentState!.validate()) return;
-    final username = _username.text.trim();
+    var username = _username.text.trim();
+    if (!setup && username.isEmpty) {
+      setState(() => _error = 'Choisis un compte pour continuer.');
+      return;
+    }
     final password = _password.text;
     setState(() {
       _waiting = true;
       _error = null;
     });
     try {
-      if (setup)
-        await widget.security.createOwner(
-            username: username, displayName: _name.text, password: password);
+      if (setup) {
+        username = await widget.security
+            .createOwner(displayName: _name.text, password: password);
+      }
       final session = await widget.security
           .login(username, password, platform: Platform.operatingSystem);
       if (!mounted) return;
@@ -59,6 +99,39 @@ class _SignInScreenState extends State<SignInScreen> {
       if (session == null)
         throw StateError(
             'Identifiants invalides ou accès temporairement verrouillé.');
+      try {
+        await widget.security.rememberUsername(username);
+      } catch (_) {
+        // Sign-in remains available if saving this convenience setting fails.
+      }
+      if (setup) {
+        await ExperienceRepository(session).initialize(
+          businessName: _name.text.trim(),
+          currency: 'XOF',
+          profile: const InstallationProfile(),
+        );
+      }
+      final pendingConfiguration = session.can('settings.manage') &&
+          (await session.repository.db.query('qsm_settings',
+                  columns: ['key'],
+                  where: 'key = ?',
+                  whereArgs: ['activity_configuration_pending']))
+              .isNotEmpty;
+      if (setup || pendingConfiguration) {
+        final configured = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => ActivityConfigurationScreen(
+              session: session,
+              setup: true,
+            ),
+          ),
+        );
+        if (configured != true) {
+          throw StateError(
+              'Valide la configuration de ton activité pour continuer.');
+        }
+      }
+      if (!mounted) return;
       widget.onLogin(session);
     } catch (failure) {
       if (!mounted) return;
@@ -144,6 +217,9 @@ class _SignInScreenState extends State<SignInScreen> {
               return const Text('Impossible de charger les comptes QSM.');
             if (!snapshot.hasData) return const CircularProgressIndicator();
             final setup = snapshot.requireData;
+            final selectedAccount = _availableAccounts
+                .where((account) => account.username == _username.text)
+                .firstOrNull;
             return SingleChildScrollView(
               padding: const EdgeInsets.all(24),
               child: SizedBox(
@@ -163,14 +239,14 @@ class _SignInScreenState extends State<SignInScreen> {
                               spacing: 6,
                               children: [
                                 Image.asset(
-                                  'assets/branding/qsm_logo.png',
-                                  width: 128,
-                                  height: 120,
+                                  'assets/branding/qsm_symbol.png',
+                                  width: 96,
+                                  height: 92,
                                   fit: BoxFit.contain,
-                                  semanticLabel:
-                                      'QSM, Quincaillerie Stock Manager',
+                                  semanticLabel: 'Logiciel de gestion de stock',
                                 ),
-                                Text('Version 1.13.0',
+                                const Text('Logiciel de gestion de stock'),
+                                Text('Version 1.14.0',
                                     style: Theme.of(context)
                                         .textTheme
                                         .labelMedium),
@@ -181,17 +257,63 @@ class _SignInScreenState extends State<SignInScreen> {
                             Text(
                                 setup
                                     ? 'Créer le compte propriétaire'
-                                    : 'Connexion à QSM',
+                                    : 'Connexion au logiciel',
                                 style: Theme.of(context).textTheme.titleLarge),
                             if (setup)
                               const Text(
-                                  'Choisis ton identifiant et un mot de passe d’au moins 10 caractères.'),
-                            TextFormField(
-                                controller: _username,
+                                  'Saisis ton nom et choisis un mot de passe d’au moins 10 caractères.'),
+                            if (!setup && !_rememberedLoaded)
+                              const LinearProgressIndicator()
+                            else if (!setup && _availableAccounts.isEmpty)
+                              const Text('Aucun compte actif sur cet appareil.')
+                            else if (!setup &&
+                                _availableAccounts.length > 1 &&
+                                (_changeAccount || _username.text.isEmpty))
+                              DropdownButtonFormField<String>(
+                                key: ValueKey(_username.text),
+                                initialValue: _username.text.isEmpty
+                                    ? null
+                                    : _username.text,
                                 validator: requiredText,
-                                enabled: !_waiting,
                                 decoration: const InputDecoration(
-                                    labelText: 'Identifiant')),
+                                    labelText: 'Choisir un compte'),
+                                items: [
+                                  for (final account in _availableAccounts)
+                                    DropdownMenuItem(
+                                      value: account.username,
+                                      child: Text(
+                                          '${account.displayName} · ${account.roleLabel}',
+                                          overflow: TextOverflow.ellipsis),
+                                    ),
+                                ],
+                                onChanged: _waiting
+                                    ? null
+                                    : (value) => setState(() {
+                                          _username.text = value ?? '';
+                                          _changeAccount = false;
+                                        }),
+                              )
+                            else
+                              Card(
+                                child: ListTile(
+                                  leading: const Icon(Icons.person_outline),
+                                  title: Text(selectedAccount?.displayName ??
+                                      'Compte sélectionné'),
+                                  subtitle: Text(
+                                      selectedAccount?.roleLabel ?? 'Compte'),
+                                  trailing: _availableAccounts.length > 1
+                                      ? TextButton(
+                                          onPressed: _waiting
+                                              ? null
+                                              : () => setState(() {
+                                                    _changeAccount = true;
+                                                    _username.clear();
+                                                  }),
+                                          child: const Text('Changer'),
+                                        )
+                                      : null,
+                                ),
+                              ),
                             if (setup)
                               TextFormField(
                                   controller: _name,
@@ -229,6 +351,19 @@ class _SignInScreenState extends State<SignInScreen> {
                                   icon: const Icon(Icons.qr_code_scanner),
                                   label: const Text(
                                       'Rejoindre un magasin par QR')),
+                            TextButton.icon(
+                              onPressed: _waiting
+                                  ? null
+                                  : () => Navigator.of(context).push(
+                                        MaterialPageRoute<void>(
+                                          builder: (_) =>
+                                              const PrivacyRulesScreen(),
+                                        ),
+                                      ),
+                              icon: const Icon(Icons.privacy_tip_outlined),
+                              label: const Text(
+                                  'Confidentialité et règles d’usage'),
+                            ),
                           ],
                         )),
                   ))),

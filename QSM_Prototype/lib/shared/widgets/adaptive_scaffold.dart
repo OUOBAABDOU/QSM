@@ -30,8 +30,8 @@ class AdaptiveScaffold extends StatelessWidget {
     this.windowsShortcuts = const {},
   });
 
-  static const railBreakpoint = 600.0;
-  static const extendedRailBreakpoint = 1024.0;
+  static const railBreakpoint = 800.0;
+  static const extendedRailBreakpoint = 800.0;
   static const mobileDestinationLimit = 5;
 
   final Widget title;
@@ -130,6 +130,7 @@ class AdaptiveScaffold extends StatelessWidget {
 
   Future<void> _showMore(
       BuildContext context, Iterable<QsmDestination> items) async {
+    final destinations = items.toList(growable: false);
     final id = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -139,7 +140,7 @@ class AdaptiveScaffold extends StatelessWidget {
         child: ListView(
           shrinkWrap: true,
           children: [
-            for (final item in items)
+            for (final item in destinations)
               ListTile(
                 leading: Icon(item.icon),
                 title: Text(item.label),

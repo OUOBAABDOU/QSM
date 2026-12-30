@@ -54,7 +54,7 @@ class SharedStoreDocuments {
       SELECT sl.id, p.server_id AS product_id, sl.quantity, sl.unit_price,
         sl.discount_rate, sl.tax_rate, sl.line_subtotal, sl.line_discount,
         sl.line_tax, sl.line_total, sl.entered_unit, sl.entered_quantity,
-        sl.entered_unit_price, sl.stock_factor
+        sl.entered_unit_price, sl.stock_factor, sl.unit_cost_at_sale
       FROM sales_document_lines sl JOIN products p ON p.id = sl.product_id
       WHERE sl.document_id = ? ORDER BY sl.rowid
     ''', [saleId]);
@@ -102,6 +102,9 @@ class SharedStoreDocuments {
                 ? null
                 : amountInMinorUnits(line['entered_unit_price'] as num),
             'stock_factor': line['stock_factor'],
+            'unit_cost_minor_at_sale': line['unit_cost_at_sale'] == null
+                ? null
+                : amountInMinorUnits(line['unit_cost_at_sale'] as num),
           }
       ],
     };
@@ -226,6 +229,9 @@ class SharedStoreDocuments {
             ? null
             : (line['entered_unit_price_minor'] as int) / 100,
         'stock_factor': line['stock_factor'],
+        'unit_cost_at_sale': line['unit_cost_minor_at_sale'] == null
+            ? null
+            : (line['unit_cost_minor_at_sale'] as int) / 100,
       });
     }
   }
@@ -350,6 +356,8 @@ class SharedStoreDocuments {
       'entered_unit_price_minor':
           _optionalMinor(line, 'entered_unit_price_minor'),
       'stock_factor': factor,
+      'unit_cost_minor_at_sale':
+          _optionalMinor(line, 'unit_cost_minor_at_sale'),
     };
   }
 
@@ -379,6 +387,9 @@ class SharedStoreDocuments {
               ? null
               : (line['entered_unit_price_minor'] as int) / 100,
           'stock_factor': line['stock_factor'],
+          'unit_cost_at_sale': line['unit_cost_minor_at_sale'] == null
+              ? null
+              : (line['unit_cost_minor_at_sale'] as int) / 100,
         });
         continue;
       }
