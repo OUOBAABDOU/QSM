@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../../data/contacts_repository.dart';
 import '../../data/security_repository.dart';
 import '../../data/stock_repository.dart';
@@ -67,7 +69,7 @@ class SqliteReportingSource implements QsmReportingDataSource {
     if (!await _finance()) return null;
     final filter = _filter(period, locationId);
     final rows = await session.repository.db.rawQuery('''
-      SELECT p.id, p.name, SUM(x.quantity) AS quantity, SUM(x.total) AS total FROM (
+      SELECT p.id, p.name, p.image_data, SUM(x.quantity) AS quantity, SUM(x.total) AS total FROM (
         SELECT sl.product_id, sl.quantity, CAST(ROUND(sl.line_total*100) AS INTEGER) AS total
         FROM sales_document_lines sl JOIN sales_documents d ON d.id = sl.document_id WHERE $_salesFilter
         UNION ALL
@@ -83,7 +85,8 @@ class SqliteReportingSource implements QsmReportingDataSource {
             productName: r['name'] as String,
             quantityMinor: ((r['quantity'] as num) * quantityScale).round(),
             salesAmountMinor: r['total'] as int,
-            currencyCode: currency))
+            currencyCode: currency,
+            imageBytes: r['image_data'] as Uint8List?))
         .toList();
   }
 

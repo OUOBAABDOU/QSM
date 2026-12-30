@@ -1,10 +1,12 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
 import '../core/format/qsm_money_formatter.dart';
+import '../data/experience_repository.dart';
 import '../data/security_repository.dart';
 import '../data/stock_repository.dart';
 import '../features/dashboard/presentation/dashboard_metrics.dart';
@@ -25,6 +27,14 @@ typedef _ReportData = (
   List<_ProfitRow>
 );
 
+typedef _RankedProductRow = ({
+  String name,
+  String detail,
+  int amountMinor,
+  String currencyCode,
+  Uint8List? imageBytes,
+});
+
 typedef _DailySales = ({DateTime day, int amountMinor});
 typedef _ProfitRow = ({String productName, int marginMinor});
 
@@ -38,27 +48,39 @@ class ReportsScreen extends StatefulWidget {
 
 class _ReportsScreenState extends State<ReportsScreen> {
   late final _source = SqliteReportingSource(widget.session);
+  late final _experienceRepo = ExperienceRepository(widget.session);
   late DateTime _from =
       DateUtils.dateOnly(DateTime.now().subtract(const Duration(days: 29)));
   late DateTime _last = DateUtils.dateOnly(DateTime.now());
   String? _location;
+  ActivityProfile? _activityProfile;
 
   String _date(DateTime date) => date.toIso8601String().substring(0, 10);
   DateRange get _period => DateRange(
       from: _from,
       toExclusive: DateTime(_last.year, _last.month, _last.day + 1));
 
-  Future<_ReportData> _load() => (
-        DashboardService(_source).loadDashboard(
-            period: _period,
-            currencyCode: SqliteReportingSource.currency,
-            locationId: _location),
-        _source.expenses(_period, _location),
-        _source.movements(_period, _location),
-        StockRepository().locations(),
-        _loadDailySales(),
-        _loadProfitability(),
-      ).wait;
+  bool _shouldShowProductImages() {
+    return _activityProfile != null &&
+        [ActivityProfile.maquis, ActivityProfile.food, ActivityProfile.retail]
+            .contains(_activityProfile);
+  }
+
+  Future<_ReportData> _load() async {
+    final profile = await _experienceRepo.profile();
+    _activityProfile = profile.activity;
+    return (
+      DashboardService(_source).loadDashboard(
+          period: _period,
+          currencyCode: SqliteReportingSource.currency,
+          locationId: _location),
+      _source.expenses(_period, _location),
+      _source.movements(_period, _location),
+      StockRepository().locations(),
+      _loadDailySales(),
+      _loadProfitability(),
+    ).wait;
+  }
 
   Future<List<_DailySales>> _loadDailySales() async {
     if (!widget.session.can('reports.financial.read')) return const [];
@@ -203,6 +225,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
               const SizedBox(height: 20),
               _RankedProductsCard(
                 title: 'Top 5 · produits vendus',
+                showImages: _shouldShowProductImages(),
                 rows: [
                   for (final row in rows.take(5))
                     (
@@ -211,6 +234,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                           SqliteReportingSource.quantityScale),
                       amountMinor: row.salesAmountMinor,
                       currencyCode: row.currencyCode,
+                      imageBytes: row.imageBytes,
                     ),
                 ],
               ),
@@ -219,6 +243,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
               const SizedBox(height: 12),
               _RankedProductsCard(
                 title: 'Top 5 · produits les plus rentables',
+                showImages: _shouldShowProductImages(),
                 rows: [
                   for (final row in profitRows)
                     (
@@ -226,6 +251,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                       detail: 'Marge calculée sur le coût enregistré',
                       amountMinor: row.marginMinor,
                       currencyCode: SqliteReportingSource.currency,
+                      imageBytes: null,
                     ),
                 ],
               ),
@@ -476,16 +502,15 @@ class _SevenDaySalesChart extends StatelessWidget {
 }
 
 class _RankedProductsCard extends StatelessWidget {
-  const _RankedProductsCard({required this.title, required this.rows});
+  const _RankedProductsCard({
+    required this.title,
+    required this.rows,
+    this.showImages = false,
+  });
 
   final String title;
-  final List<
-      ({
-        String name,
-        String detail,
-        int amountMinor,
-        String currencyCode,
-      })> rows;
+  final List<_RankedProductRow> rows;
+  final bool showImages;
 
   @override
   Widget build(BuildContext context) => Card(
@@ -499,11 +524,26 @@ class _RankedProductsCard extends StatelessWidget {
             ),
             for (var index = 0; index < rows.length; index++)
               ListTile(
-                leading: CircleAvatar(
-                  radius: 16,
-                  child: Text('${index + 1}',
-                      style: Theme.of(context).textTheme.labelMedium),
-                ),
+                leading: showImages && rows[index].imageBytes != null
+                    ? ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Image.memory(
+                          rows[index].imageBytes!,
+                          width: 48,
+                          height: 48,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => CircleAvatar(
+                            radius: 24,
+                            child: Text('${index + 1}',
+                                style: Theme.of(context).textTheme.labelMedium),
+                          ),
+                        ),
+                      )
+                    : CircleAvatar(
+                        radius: 24,
+                        child: Text('${index + 1}',
+                            style: Theme.of(context).textTheme.labelMedium),
+                      ),
                 title: Text(rows[index].name),
                 subtitle: Text(rows[index].detail),
                 trailing: Text(QsmMoneyFormatter.formatMinor(

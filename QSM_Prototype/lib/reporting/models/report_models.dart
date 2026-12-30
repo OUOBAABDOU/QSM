@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 class DateRange {
   final DateTime from;
   final DateTime toExclusive;
@@ -38,12 +40,14 @@ class ProductSalesRow {
   final int quantityMinor;
   final int salesAmountMinor;
   final String currencyCode;
+  final Uint8List? imageBytes;
   const ProductSalesRow({
     required this.productId,
     required this.productName,
     required this.quantityMinor,
     required this.salesAmountMinor,
     required this.currencyCode,
+    this.imageBytes,
   });
 }
 

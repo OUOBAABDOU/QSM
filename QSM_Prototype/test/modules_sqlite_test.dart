@@ -447,7 +447,7 @@ void main() {
     expect(await db.query('qsm_starting_stock'), isEmpty);
   });
 
-  for (final version in [1, 2, 18, 19, 20, 21, 26, 29, 31]) {
+  for (final version in [1, 2, 18, 19, 20, 21, 26, 29, 31, 35]) {
     test('Migration additive depuis la base v$version', () async {
       final db = await openDatabaseForTest(version: version);
       final productId = await _addProduct('QSM-MIG', 'Produit à conserver');
@@ -481,6 +481,7 @@ void main() {
         ...before,
         'wholesale_price': null,
         'professional_price': null,
+        'image_data': null,
         if (version < 22) 'server_id': null,
       });
       const categoryPrefixes = {

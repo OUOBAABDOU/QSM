@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:pdf/widgets.dart' show Barcode;
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
@@ -265,6 +267,8 @@ class ProductRepository {
       ({double? wholesale, double? professional})? saleTariffs,
       required double minStock,
       String? description,
+      Uint8List? imageBytes,
+      bool removeImage = false,
       Map<String, String>? customFields}) async {
     final now = DateTime.now().toIso8601String();
     var resolvedSku = sku.trim();
@@ -303,6 +307,8 @@ class ProductRepository {
       },
       'min_stock': minStock,
       'description': description?.trim(),
+      if (imageBytes != null) 'image_data': imageBytes,
+      if (removeImage) 'image_data': null,
       'updated_at': now,
       'active': 1,
     };
@@ -318,6 +324,9 @@ class ProductRepository {
     ].whereType<double>().any((value) => !value.isFinite || value < 0)) {
       throw ArgumentError(
           'Les prix et le seuil doivent être des nombres positifs ou nuls et finis.');
+    }
+    if ((imageBytes?.length ?? 0) > 2 * 1024 * 1024) {
+      throw ArgumentError('La photo du produit doit faire 2 Mo maximum.');
     }
     await inTransaction(_db, (txn) async {
       final hosted = await _mobileCatalogueWrite(txn);

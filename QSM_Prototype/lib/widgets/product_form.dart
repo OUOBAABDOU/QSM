@@ -1,3 +1,6 @@
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'session_scope.dart';
 import '../data/product_repository.dart';
@@ -35,6 +38,8 @@ class _ProductFormState extends State<ProductForm> {
   String? _categoryId;
   String _unit = 'pièce';
   bool _saving = false;
+  Uint8List? _imageBytes;
+  bool _removeImage = false;
   List<ProductField> _customFields = const [];
   List<String> _configuredUnits = productUnits;
   final Map<String, TextEditingController> _customControllers = {};
@@ -55,6 +60,7 @@ class _ProductFormState extends State<ProductForm> {
     _description = TextEditingController(text: p?.description ?? '');
     _categoryId = p?.categoryId;
     _unit = p?.unit ?? 'pièce';
+    _imageBytes = p?.imageBytes;
     _loadCustomSettings();
   }
 
@@ -111,6 +117,43 @@ class _ProductFormState extends State<ProductForm> {
   double _number(TextEditingController c) =>
       double.tryParse(c.text.replaceAll(',', '.')) ?? 0;
 
+  Future<void> _chooseImage() async {
+    try {
+      final files = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['jpg', 'jpeg', 'png'],
+      );
+      if (files.isEmpty) return;
+      final bytes = await files.single.readAsBytes();
+      final isPng = bytes.length >= 8 &&
+          bytes[0] == 0x89 &&
+          bytes[1] == 0x50 &&
+          bytes[2] == 0x4e &&
+          bytes[3] == 0x47;
+      final isJpeg = bytes.length >= 3 &&
+          bytes[0] == 0xff &&
+          bytes[1] == 0xd8 &&
+          bytes[2] == 0xff;
+      if (!isPng && !isJpeg) {
+        throw const FormatException('Choisis une photo PNG ou JPEG.');
+      }
+      if (bytes.length > 2 * 1024 * 1024) {
+        throw const FormatException('La photo doit faire 2 Mo maximum.');
+      }
+      if (mounted) {
+        setState(() {
+          _imageBytes = bytes;
+          _removeImage = false;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Photo non ajoutée : $error')));
+      }
+    }
+  }
+
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _saving = true);
@@ -131,6 +174,8 @@ class _ProductFormState extends State<ProductForm> {
           ),
           minStock: _number(_minStock),
           description: _description.text,
+          imageBytes: _imageBytes,
+          removeImage: _removeImage,
           customFields: {
             for (final field in _customFields)
               field.id: _customControllers[field.id]?.text ?? '',
@@ -181,6 +226,64 @@ class _ProductFormState extends State<ProductForm> {
                     decoration:
                         const InputDecoration(labelText: 'Désignation *'),
                     validator: _required),
+                const SizedBox(height: 12),
+                Card.outlined(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Photo du produit',
+                            style: Theme.of(context).textTheme.titleSmall),
+                        const SizedBox(height: 8),
+                        if (_imageBytes != null)
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Image.memory(
+                              _imageBytes!,
+                              width: double.infinity,
+                              height: 140,
+                              fit: BoxFit.contain,
+                              errorBuilder: (_, __, ___) => const SizedBox(
+                                height: 64,
+                                child: Center(
+                                    child: Text('Aperçu de la photo impossible')),
+                              ),
+                            ),
+                          )
+                        else
+                          const SizedBox(
+                            height: 64,
+                            child: Center(
+                              child: Icon(Icons.local_drink_outlined, size: 34),
+                            ),
+                          ),
+                        const SizedBox(height: 8),
+                        Wrap(spacing: 8, children: [
+                          OutlinedButton.icon(
+                            onPressed: _saving ? null : _chooseImage,
+                            icon: const Icon(Icons.add_photo_alternate_outlined),
+                            label: Text(_imageBytes == null
+                                ? 'Ajouter une photo'
+                                : 'Changer la photo'),
+                          ),
+                          if (_imageBytes != null)
+                            TextButton.icon(
+                              onPressed: _saving
+                                  ? null
+                                  : () => setState(() {
+                                        _imageBytes = null;
+                                        _removeImage = true;
+                                      }),
+                              icon: const Icon(Icons.delete_outline),
+                              label: const Text('Retirer'),
+                            ),
+                        ]),
+                        const Text('PNG ou JPEG · 2 Mo maximum'),
+                      ],
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 12),
                 TextFormField(
                     controller: _barcode,

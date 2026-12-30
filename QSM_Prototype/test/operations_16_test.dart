@@ -944,12 +944,11 @@ void main() {
     }
     await tester.ensureVisible(find.text('Créer mon compte'));
     await tester.tap(find.text('Créer mon compte'));
-    await _ready(tester, find.text('Valider ma configuration'));
-    expect(find.text('Autoriser le mode avancé'), findsNothing);
-    await tester.tap(find.text('Activité générale'));
-    await tester.pumpAndSettle();
+    await _ready(tester, find.text('Choisis ton activité'));
     await tester.tap(find.text('Quincaillerie et BTP'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Continuer'));
+    await _ready(tester, find.text('Valider ma configuration'));
     expect(find.text('Matériaux'), findsOneWidget);
     expect(find.text('Plomberie'), findsOneWidget);
     expect(find.text('Ciment et liants'), findsNothing);

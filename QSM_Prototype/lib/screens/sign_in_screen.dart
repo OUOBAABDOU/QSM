@@ -6,6 +6,7 @@ import '../core/network/mobile_store_invitation.dart';
 import '../data/mobile_store_protocol.dart';
 import '../data/experience_repository.dart';
 import 'activity_configuration_screen.dart';
+import 'activity_profile_selection_screen.dart';
 import '../data/security_repository.dart';
 import '../data/store_join.dart';
 import 'privacy_rules_screen.dart';
@@ -118,6 +119,24 @@ class _SignInScreenState extends State<SignInScreen> {
                   whereArgs: ['activity_configuration_pending']))
               .isNotEmpty;
       if (setup || pendingConfiguration) {
+        if (setup) {
+          final selectedProfile = await Navigator.of(context).push<ActivityProfile>(
+            MaterialPageRoute(
+              builder: (_) => ActivityProfileSelectionScreen(
+                session: session,
+                onProfileSelected: (profile) {
+                  Navigator.pop(context, profile);
+                },
+              ),
+            ),
+          );
+          if (selectedProfile == null) {
+            throw StateError('Sélectionne une activité pour continuer.');
+          }
+          await ExperienceRepository(session).saveProfile(
+            InstallationProfile(activity: selectedProfile),
+          );
+        }
         final configured = await Navigator.of(context).push<bool>(
           MaterialPageRoute(
             builder: (_) => ActivityConfigurationScreen(
