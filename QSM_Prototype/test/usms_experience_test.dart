@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as path;
@@ -189,6 +190,71 @@ void main() {
         reason:
             'Une configuration ancienne ne doit pas écraser la version validée.');
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('Le profil maquis propose les catégories et unités de boissons',
+      () async {
+    final experience = ExperienceRepository(owner);
+    await experience.initialize(
+      businessName: 'Maquis test',
+      currency: 'XOF',
+      profile: const InstallationProfile(activity: ActivityProfile.maquis),
+    );
+
+    expect((await experience.profile()).activity, ActivityProfile.maquis);
+    expect(activityLabel(ActivityProfile.maquis), 'Maquis – boissons');
+    expect(
+        suggestedCategories(ActivityProfile.maquis),
+        containsAll([
+          'Boissons gazeuses',
+          'Eaux',
+          'Jus et boissons énergisantes',
+          'Bières',
+          'Vins',
+          'Spiritueux',
+        ]));
+    expect(
+        suggestedUnits(ActivityProfile.maquis),
+        containsAll([
+          'bouteille',
+          'canette',
+          'casier',
+          'carton',
+          'verre',
+          'litre',
+        ]));
+    final categories = await db.query('categories', columns: ['name']);
+    expect(categories.map((row) => row['name']), contains('Bières'));
+  });
+
+  test('La photo d’un produit est conservée puis peut être retirée', () async {
+    final repository = ProductRepository();
+    final image = Uint8List.fromList([1, 2, 3, 4]);
+    await repository.save(
+      sku: 'BOISSON-1',
+      name: 'Boisson test',
+      unit: 'bouteille',
+      purchasePrice: 300,
+      salePrice: 500,
+      minStock: 2,
+      imageBytes: image,
+    );
+    var product = (await repository.list()).single;
+    expect(product.imageBytes?.toList(), image.toList());
+
+    await repository.save(
+      id: product.id,
+      sku: product.sku,
+      barcode: product.barcode,
+      name: product.name,
+      unit: product.unit,
+      purchasePrice: product.purchasePrice,
+      salePrice: product.salePrice,
+      minStock: product.minStock,
+      removeImage: true,
+    );
+    product = (await repository.list()).single;
+    expect(product.imageBytes, isNull);
+  });
 
   test('La devise est protégée après le premier mouvement de stock', () async {
     final experience = ExperienceRepository(owner);

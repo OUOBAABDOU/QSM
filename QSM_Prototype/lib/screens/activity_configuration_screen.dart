@@ -62,8 +62,17 @@ class _ActivityConfigurationScreenState
       'paquet',
       'sac',
       'bouteille',
+      'canette',
+      'casier',
+      'verre',
     };
-    const suggestedFields = {'Marque', 'Matière', 'Taille', 'Couleur'};
+    const suggestedFields = {
+      'Marque',
+      'Matière',
+      'Taille',
+      'Couleur',
+      'Contenance',
+    };
     bool contains(Iterable<String> names, String name) =>
         names.any((n) => normalizedConfigName(n) == normalizedConfigName(name));
     final categories = [
@@ -92,6 +101,8 @@ class _ActivityConfigurationScreenState
                     ActivityProfile.clothing =>
                       f.name == 'Taille' || f.name == 'Couleur',
                     ActivityProfile.food => f.name == 'Marque',
+                    ActivityProfile.maquis =>
+                      f.name == 'Marque' || f.name == 'Contenance',
                     _ => false,
                   }
                 : f.active),
@@ -110,6 +121,7 @@ class _ActivityConfigurationScreenState
       ActivityProfile.hardware => ['Marque', 'Matière'],
       ActivityProfile.clothing => ['Taille', 'Couleur'],
       ActivityProfile.food => ['Marque'],
+      ActivityProfile.maquis => ['Marque', 'Contenance'],
       _ => <String>[],
     };
     for (final name in names) {

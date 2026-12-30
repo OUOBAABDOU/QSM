@@ -49,6 +49,14 @@ List<String> suggestedUnits(ActivityProfile activity) => switch (activity) {
       ActivityProfile.hardware => ['pièce', 'carton', 'm', 'kg'],
       ActivityProfile.clothing => ['pièce', 'paquet'],
       ActivityProfile.food => ['pièce', 'kg', 'litre'],
+      ActivityProfile.maquis => [
+          'bouteille',
+          'canette',
+          'casier',
+          'carton',
+          'verre',
+          'litre',
+        ],
       _ => ['pièce', 'carton'],
     };
 

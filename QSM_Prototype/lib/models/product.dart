@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'sale_tariff.dart';
 
 const productUnits = [
@@ -10,6 +12,11 @@ const productUnits = [
   'm²',
   'm³',
   'litre',
+  'bouteille',
+  'canette',
+  'casier',
+  'carton',
+  'verre',
   'rouleau',
   'boîte',
   'paquet',
@@ -30,6 +37,7 @@ class Product {
     this.professionalPrice,
     required this.minStock,
     this.description,
+    this.imageBytes,
     required this.active,
   });
 
@@ -46,6 +54,7 @@ class Product {
   final double? professionalPrice;
   final double minStock;
   final String? description;
+  final Uint8List? imageBytes;
   final bool active;
 
   double? priceFor(SaleTariff tariff) => switch (tariff) {
@@ -68,6 +77,7 @@ class Product {
         professionalPrice: (map['professional_price'] as num?)?.toDouble(),
         minStock: (map['min_stock'] as num).toDouble(),
         description: map['description'] as String?,
+        imageBytes: map['image_data'] as Uint8List?,
         active: (map['active'] as int) == 1,
       );
 }

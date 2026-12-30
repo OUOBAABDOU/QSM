@@ -1,7 +1,7 @@
 name: qsm
 description: Prototype local-first de QUINCAILLERIE STOCK MANAGER
 publish_to: 'none'
-version: 1.14.0+29
+version: 1.14.0+30
 
 environment:
   sdk: '>=3.3.0 <4.0.0'

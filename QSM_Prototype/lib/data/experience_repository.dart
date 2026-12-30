@@ -9,7 +9,15 @@ import 'security_repository.dart';
 
 enum InterfaceMode { simplified, advanced }
 
-enum ActivityProfile { general, hardware, retail, clothing, food, services }
+enum ActivityProfile {
+  general,
+  hardware,
+  retail,
+  clothing,
+  food,
+  services,
+  maquis,
+}
 
 String activityLabel(ActivityProfile profile) => switch (profile) {
       ActivityProfile.general => 'Activité générale',
@@ -18,6 +26,7 @@ String activityLabel(ActivityProfile profile) => switch (profile) {
       ActivityProfile.clothing => 'Habillement',
       ActivityProfile.food => 'Alimentation',
       ActivityProfile.services => 'Services',
+      ActivityProfile.maquis => 'Maquis – boissons',
     };
 
 List<String> suggestedCategories(ActivityProfile profile) => switch (profile) {
@@ -31,6 +40,15 @@ List<String> suggestedCategories(ActivityProfile profile) => switch (profile) {
       ActivityProfile.clothing => ['Vêtements', 'Chaussures', 'Accessoires'],
       ActivityProfile.food => ['Alimentation', 'Boissons', 'Ingrédients'],
       ActivityProfile.services => ['Prestations', 'Consommables'],
+      ActivityProfile.maquis => [
+          'Boissons gazeuses',
+          'Eaux',
+          'Jus et boissons énergisantes',
+          'Bières',
+          'Vins',
+          'Spiritueux',
+          'Boissons chaudes',
+        ],
       ActivityProfile.general => const [],
     };
 

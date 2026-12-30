@@ -13,6 +13,7 @@ import 'local_documents_migration.dart';
 import 'mobile_store_migration.dart';
 import 'operations_migrations.dart';
 import 'product_units_migration.dart';
+import 'product_image_migration.dart';
 import 'activity_configuration_migration.dart';
 import 'purchase_database_migration.dart';
 import 'sales_database_migration.dart';
@@ -29,7 +30,7 @@ import 'usage_policy_migration.dart';
 class AppDatabase {
   AppDatabase._();
   static final AppDatabase instance = AppDatabase._();
-  static const schemaVersion = 35;
+  static const schemaVersion = 36;
   Database? _db;
 
   bool get isOpen => _db?.isOpen ?? false;
@@ -231,6 +232,9 @@ class AppDatabase {
     }
     if (oldVersion < 35 && newVersion >= 35) {
       await migrateUsagePolicyV35(db);
+    }
+    if (oldVersion < 36 && newVersion >= 36) {
+      await migrateProductImageV36(db);
     }
   }
 

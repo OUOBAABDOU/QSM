@@ -396,10 +396,36 @@ class _SalesScreenState extends State<SalesScreen> {
       child: InkWell(
         onTap: () => _addToCart(product),
         child: Padding(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.all(9),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: product.imageBytes == null
+                    ? Container(
+                        width: double.infinity,
+                        height: 48,
+                        color: Theme.of(context).colorScheme.secondaryContainer,
+                        alignment: Alignment.center,
+                        child: const Icon(Icons.local_drink_outlined, size: 24),
+                      )
+                    : Image.memory(
+                        product.imageBytes!,
+                        width: double.infinity,
+                        height: 48,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => Container(
+                          width: double.infinity,
+                          height: 48,
+                          color:
+                              Theme.of(context).colorScheme.secondaryContainer,
+                          alignment: Alignment.center,
+                          child: const Icon(Icons.broken_image_outlined),
+                        ),
+                      ),
+              ),
+              const SizedBox(height: 6),
               Row(children: [
                 Expanded(
                   child: Text(product.categoryName ?? 'Produit',
@@ -424,7 +450,7 @@ class _SalesScreenState extends State<SalesScreen> {
                     ),
                   ),
               ]),
-              const Spacer(),
+              const SizedBox(height: 6),
               Text(product.name,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
@@ -436,7 +462,7 @@ class _SalesScreenState extends State<SalesScreen> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodySmall),
-              const SizedBox(height: 8),
+              const SizedBox(height: 5),
               Row(children: [
                 Expanded(
                   child: Text(
