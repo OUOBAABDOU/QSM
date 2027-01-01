@@ -508,7 +508,7 @@ class _SalesScreenState extends State<SalesScreen> {
                                   ? 3
                                   : 2
                           : 2,
-                      childAspectRatio: desktop ? 1.12 : 0.43,
+                      childAspectRatio: desktop ? 0.8 : 0.43,
                       crossAxisSpacing: 12,
                       mainAxisSpacing: 12,
                     ),
