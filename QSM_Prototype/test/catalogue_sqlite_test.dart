@@ -473,6 +473,8 @@ void main() {
     );
     expect(rows, hasLength(1));
     await _openProductForm(tester);
+    await tester.runAsync(() => ProductRepository().customFields());
+    await tester.pumpAndSettle();
     await _tap(tester, find.byType(DropdownButtonFormField<String?>));
     await tester.pumpAndSettle();
     expect(find.text('Fixations de test'), findsOneWidget);

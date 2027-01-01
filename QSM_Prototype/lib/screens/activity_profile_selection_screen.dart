@@ -29,59 +29,70 @@ class _ActivityProfileSelectionScreenState
         title: const Text('Choisis ton activité'),
         automaticallyImplyLeading: false,
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(20),
+      body: Column(
         children: [
-          const Text(
-            'Sélectionne le type d\'activité qui correspond le mieux à ton commerce. Cela configurera automatiquement les catégories, unités et champs pertinents.',
-            style: TextStyle(fontSize: 16),
-          ),
-          const SizedBox(height: 24),
-          ...ActivityProfile.values.map((profile) {
-            final isSelected = _selectedProfile == profile;
-            return Card(
-              margin: const EdgeInsets.only(bottom: 12),
-              color: isSelected
-                  ? Theme.of(context).colorScheme.primaryContainer
-                  : null,
-              child: ListTile(
-                leading: Icon(
-                  _getProfileIcon(profile),
-                  color: isSelected
-                      ? Theme.of(context).colorScheme.primary
-                      : null,
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.all(20),
+              children: [
+                const Text(
+                  'Sélectionne le type d\'activité qui correspond le mieux à ton commerce. Cela configurera automatiquement les catégories, unités et champs pertinents.',
+                  style: TextStyle(fontSize: 16),
                 ),
-                title: Text(
-                  activityLabel(profile),
-                  style: TextStyle(
-                    fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                  ),
-                ),
-                subtitle: Text(_getProfileDescription(profile)),
-                trailing: isSelected
-                    ? Icon(
-                        Icons.check_circle,
-                        color: Theme.of(context).colorScheme.primary,
-                      )
-                    : const Icon(Icons.radio_button_unchecked),
-                onTap: () {
-                  setState(() => _selectedProfile = profile);
-                },
-              ),
-            );
-          }),
-          const SizedBox(height: 24),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-              onPressed: _selectedProfile != null
-                  ? () {
-                      widget.onProfileSelected(_selectedProfile!);
-                    }
-                  : null,
-              child: const Text('Continuer'),
+                const SizedBox(height: 24),
+                ...ActivityProfile.values.map((profile) {
+                  final isSelected = _selectedProfile == profile;
+                  return Card(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    color: isSelected
+                        ? Theme.of(context).colorScheme.primaryContainer
+                        : null,
+                    child: ListTile(
+                      leading: Icon(
+                        _getProfileIcon(profile),
+                        color: isSelected
+                            ? Theme.of(context).colorScheme.primary
+                            : null,
+                      ),
+                      title: Text(
+                        activityLabel(profile),
+                        style: TextStyle(
+                          fontWeight:
+                              isSelected ? FontWeight.bold : FontWeight.normal,
+                        ),
+                      ),
+                      subtitle: Text(_getProfileDescription(profile)),
+                      trailing: isSelected
+                          ? Icon(
+                              Icons.check_circle,
+                              color: Theme.of(context).colorScheme.primary,
+                            )
+                          : const Icon(Icons.radio_button_unchecked),
+                      onTap: () {
+                        setState(() => _selectedProfile = profile);
+                      },
+                    ),
+                  );
+                }),
+              ],
             ),
           ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: _selectedProfile != null
+                      ? () {
+                          widget.onProfileSelected(_selectedProfile!);
+                        }
+                      : null,
+                  child: const Text('Continuer'),
+                ),
+              ),
+            ),
         ],
       ),
     );

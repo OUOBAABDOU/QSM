@@ -122,9 +122,10 @@ class CashScreen extends StatelessWidget {
     var register = options.keys.first;
     var opening = 0;
     if (await workflowForm(context, 'Ouvrir une session', [
+      Text('Montants en $currencyCode'),
       workflowSelect('Caisse', options, (value) => register = value!,
           initial: register),
-      workflowMoney('Fond de caisse ($currencyCode)', (value) => opening = value,
+      workflowMoney('Fond de caisse', (value) => opening = value,
           initial: 0),
     ], () async {
       await cash.openSession(
