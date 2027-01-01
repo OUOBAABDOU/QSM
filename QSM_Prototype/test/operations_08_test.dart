@@ -490,7 +490,7 @@ void main() {
     await tester.pumpAndSettle();
     await _type(tester, 'Montant encaissé', '15,50');
     await _tap(tester, find.text('Enregistrer'));
-    await _ready(tester, find.text('Espèces théoriques  25,50'));
+    await _ready(tester, find.textContaining('Espèces théoriques  25,50'));
     expect(
         await tester.runAsync(() => CashRepository(opened!).receivableSales()),
         isEmpty);
