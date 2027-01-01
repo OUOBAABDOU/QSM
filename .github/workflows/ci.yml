@@ -13,6 +13,8 @@ jobs:
       run:
         working-directory: QSM_Prototype
     steps:
+      - name: Configure Git object format
+        run: git config --global init.defaultObjectFormat sha256
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
@@ -46,7 +48,11 @@ jobs:
       run:
         working-directory: backend
     steps:
+      - name: Configure Git object format
+        run: git config --global init.defaultObjectFormat sha256
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
