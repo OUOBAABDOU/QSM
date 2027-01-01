@@ -102,7 +102,7 @@ class _ActivityProfileSelectionScreenState
   String _getProfileDescription(ActivityProfile profile) {
     return switch (profile) {
       ActivityProfile.general => 'Usage général, personnalisable',
-      ActivityProfile.hardware => 'Quincaillerie et BTP',
+      ActivityProfile.hardware => 'Matériaux, outillage et fournitures de chantier',
       ActivityProfile.retail => 'Commerce de détail',
       ActivityProfile.clothing => 'Habillement et mode',
       ActivityProfile.food => 'Alimentation et restauration',

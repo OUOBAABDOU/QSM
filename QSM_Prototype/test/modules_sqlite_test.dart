@@ -457,18 +457,39 @@ void main() {
         await StockRepository()
             .receive(productId: productId, locationId: _store, quantity: 11);
       }
-      final oldSale = version == 20
-          ? await SalesRepository(db).createDocument(
-              number: 'VTE-AVANT-RESERVATIONS',
-              type: 'SALE',
-              locationId: _store,
-              channel: 'RETAIL',
-              paymentMode: 'CASH',
-              lines: [
-                SaleLineInput(productId: productId, quantity: 4, unitPrice: 60)
-              ],
-            )
-          : null;
+      final oldSale = version == 20 ? 'sale-before-reservations' : null;
+      if (oldSale != null) {
+        final now = DateTime.now().toIso8601String();
+        await db.insert('sales_documents', {
+          'id': oldSale,
+          'document_number': 'VTE-AVANT-RESERVATIONS',
+          'document_type': 'SALE',
+          'sale_channel': 'RETAIL',
+          'payment_mode': 'CASH',
+          'location_id': _store,
+          'document_date': now,
+          'status': 'DRAFT',
+          'subtotal': 240,
+          'discount_total': 0,
+          'tax_total': 0,
+          'grand_total': 240,
+          'created_at': now,
+          'updated_at': now,
+        });
+        await db.insert('sales_document_lines', {
+          'id': 'line-before-reservations',
+          'document_id': oldSale,
+          'product_id': productId,
+          'quantity': 4,
+          'unit_price': 60,
+          'discount_rate': 0,
+          'tax_rate': 0,
+          'line_subtotal': 240,
+          'line_discount': 0,
+          'line_tax': 0,
+          'line_total': 240,
+        });
+      }
       final oldCustomer = version == 26
           ? await SalesRepository(db).createCustomer(
               code: 'CLI-MIG', name: 'Client existant', creditLimit: 123.45)
@@ -482,6 +503,7 @@ void main() {
         'wholesale_price': null,
         'professional_price': null,
         'image_data': null,
+        'consignment_minor': 0,
         if (version < 22) 'server_id': null,
       });
       const categoryPrefixes = {

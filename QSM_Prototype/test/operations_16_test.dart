@@ -533,7 +533,7 @@ void main() {
         .saveSettings(const BusinessIdentity(name: 'Quincaillerie test'));
     final invoice = await documents.issue(CommercialDocumentKind.invoice, sale);
     expect(invoice.lines.single[1], '1.5 carton');
-    expect(invoice.lines.single[2], '100,02');
+    expect(invoice.lines.single[2], '100,02 XOF');
     expect(invoice.totals['Total'], 15003);
     expect(invoice.fields['Tarif'], 'Professionnel');
     await expectLater(

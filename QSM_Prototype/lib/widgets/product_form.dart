@@ -395,8 +395,9 @@ class _ProductFormState extends State<ProductForm> {
                           controller: _purchase,
                           keyboardType: const TextInputType.numberWithOptions(
                               decimal: true),
-                          decoration:
-                              InputDecoration(labelText: 'Prix d’achat ($_currencyCode)'),
+                          decoration: InputDecoration(
+                              labelText: 'Prix d’achat',
+                              suffixText: _currencyCode),
                           validator: _validNumber)),
                   const SizedBox(width: 12),
                   Expanded(
@@ -405,15 +406,16 @@ class _ProductFormState extends State<ProductForm> {
                           keyboardType: const TextInputType.numberWithOptions(
                               decimal: true),
                           decoration: InputDecoration(
-                              labelText: 'Prix de vente ($_currencyCode)',
+                              labelText: 'Prix de vente',
+                              suffixText: _currencyCode,
                               helperText: 'Tarif détail'),
                           validator: _validNumber))
                 ]),
                 if (!widget.simplified) ...[
                   const SizedBox(height: 12),
-                  _optionalPrice('Prix de gros ($_currencyCode)', _wholesale),
+                  _optionalPrice('Prix de gros', _wholesale),
                   const SizedBox(height: 12),
-                  _optionalPrice('Prix professionnel ($_currencyCode)', _professional),
+                  _optionalPrice('Prix professionnel', _professional),
                 ],
                 const SizedBox(height: 12),
                 TextFormField(
@@ -463,7 +465,10 @@ class _ProductFormState extends State<ProductForm> {
   Widget _optionalPrice(String label, TextEditingController controller) =>
       TextFormField(
         controller: controller,
-        decoration: InputDecoration(labelText: label, hintText: 'Facultatif'),
+        decoration: InputDecoration(
+            labelText: label,
+            suffixText: _currencyCode,
+            hintText: 'Facultatif'),
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         validator: (value) =>
             value == null || value.trim().isEmpty ? null : _validNumber(value),

@@ -261,7 +261,8 @@ class _PurchaseOrderFormState extends State<PurchaseOrderForm> {
               child: TextFormField(
                 initialValue: '0',
                 decoration: InputDecoration(
-                  labelText: 'Coût unitaire ($_currencyCode)',
+                  labelText: 'Coût unitaire',
+                  suffixText: _currencyCode,
                   helperText:
                       line.unit == null ? null : 'Pour 1 ${line.unit!.name}',
                   helperMaxLines: 2,
