@@ -170,7 +170,7 @@ class _SimpleHomeState extends State<SimpleHome> {
                 (
                   t('Crédits clients en retard', 'Overdue customer credit'),
                   amount(value),
-                  Icons.person_alert_outlined,
+                  Icons.warning_amber_outlined,
                   value == 0 ? QsmTone.success : QsmTone.warning
                 ),
               if (data.overdueSupplierInvoiceMinor case final value?)

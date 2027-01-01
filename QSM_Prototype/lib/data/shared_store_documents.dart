@@ -229,7 +229,7 @@ class SharedStoreDocuments {
     final discount = _minor(doc, 'discount_total_minor');
     final tax = _minor(doc, 'tax_total_minor');
     final grand = _minor(doc, 'grand_total_minor');
-    final consignment = _optionalMinor(doc['consignment_total_minor']) ?? 0;
+    final consignment = _optionalMinor(doc, 'consignment_total_minor') ?? 0;
     if (grand != subtotal - discount + tax + consignment) {
       throw StateError('Le total de la vente partagée est incohérent.');
     }
@@ -462,9 +462,9 @@ class SharedStoreDocuments {
           _optionalMinor(line, 'unit_cost_minor_at_sale'),
       'consignment_id': _optional(line, 'consignment_id', 64),
       'consignment_unit_name': _optional(line, 'consignment_unit_name', 100),
-      'consignment_units_sold': _optionalNumber(line['consignment_units_sold']),
+      'consignment_units_sold': _optionalNumber(line, 'consignment_units_sold'),
       'consignment_amount_minor':
-          _optionalMinor(line['consignment_amount_minor']) ?? 0,
+          _optionalMinor(line, 'consignment_amount_minor') ?? 0,
     };
   }
 

@@ -658,7 +658,7 @@ class MobileStoreLedger {
     final sale = original == null
         ? null
         : mobileObject(jsonDecode(original['operation'] as String));
-    if (sale?['kind'] != 'SALE' || sale?['total_minor'] is! int) {
+    if (sale == null || sale['kind'] != 'SALE' || sale['total_minor'] is! int) {
       throw const MobileStoreError(409, 'STORE_SALE_MISSING',
           'La vente doit être envoyée avant son règlement.');
     }

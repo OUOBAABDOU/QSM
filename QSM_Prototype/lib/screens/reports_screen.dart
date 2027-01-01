@@ -326,7 +326,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
             ],
             if (dailySales.isNotEmpty) ...[
               const SizedBox(height: 20),
-              _SevenDaySalesChart(rows: dailySales),
+              _SevenDaySalesChart(
+                  rows: dailySales, currencyCode: _currencyCode),
             ],
             if (report.bestSellers case final List<ProductSalesRow> rows
                 when rows.isNotEmpty) ...[
@@ -550,9 +551,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
 }
 
 class _SevenDaySalesChart extends StatelessWidget {
-  const _SevenDaySalesChart({required this.rows});
+  const _SevenDaySalesChart(
+      {required this.rows, required this.currencyCode});
 
   final List<_DailySales> rows;
+  final String currencyCode;
 
   @override
   Widget build(BuildContext context) {
@@ -578,7 +581,7 @@ class _SevenDaySalesChart extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(horizontal: 4),
                         child: Tooltip(
                           message:
-                              '${MaterialLocalizations.of(context).formatFullDate(row.day)} · ${QsmMoneyFormatter.formatMinor(row.amountMinor, currencyCode: _currencyCode)}',
+                              '${MaterialLocalizations.of(context).formatFullDate(row.day)} · ${QsmMoneyFormatter.formatMinor(row.amountMinor, currencyCode: currencyCode)}',
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.end,
                             children: [

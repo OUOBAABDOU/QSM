@@ -306,7 +306,7 @@ class PosRepository {
     ''', [sale]);
   }
 
-  Future<int> returnConsignment({
+  Future<void> returnConsignment({
     required String consignmentLineId,
     required double quantity,
     required String method,
@@ -317,7 +317,7 @@ class PosRepository {
   }) => _db.transaction((txn) async {
         await session.check('sales.return', executor: txn);
         final scope = await MobileStoreScope.of(txn);
-        return once(txn, 'pos.consignment_return', key,
+        await once(txn, 'pos.consignment_return', key,
             [consignmentLineId, quantity, method, applyToCustomerAccount, reason, cashSession],
             session.userId, () async {
           if (!quantity.isFinite || quantity <= 0 || reason.trim().isEmpty || reason.trim().length > 500 || (!applyToCustomerAccount && !paymentMethods.containsKey(method))) {
@@ -452,8 +452,8 @@ class PosRepository {
           } else {
             await session.check('cash.manage', executor: txn);
             if (cashSession == null) throw StateError('Ouvre une caisse pour rembourser la consigne.');
-            final register = await _register(txn, cashSession!, row['location_id'] as String);
-            if (method == 'cash' && amount > await CashRepository(txn).expectedCashBalance(cashSession!)) throw StateError('Espèces insuffisantes pour le remboursement.');
+            final register = await _register(txn, cashSession, row['location_id'] as String);
+            if (method == 'cash' && amount > await CashRepository(txn).expectedCashBalance(cashSession)) throw StateError('Espèces insuffisantes pour le remboursement.');
             final refundId = const Uuid().v4();
             await txn.insert('cash_transactions', {
               'id': refundId, 'session_id': cashSession,
@@ -484,7 +484,7 @@ class PosRepository {
           await txn.update('sale_consignment_lines', {'units_returned': nextReturned}, where: 'id = ?', whereArgs: [consignmentLineId]);
           await session.audit(txn, 'CONSIGNMENT_REFUNDED', 'sale_consignment_line', consignmentLineId,
               details: {'quantity': quantity, 'amount_minor': amount, 'method': applyToCustomerAccount ? 'customer_account' : method});
-          return amount;
+          return consignmentLineId;
         });
       });
 

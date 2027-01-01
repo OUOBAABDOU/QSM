@@ -89,7 +89,7 @@ class DailySummaryRepository {
         overdueCustomerCredit = receivables.fold<int>(0, (total, row) {
           final due = row['due_on'] as String?;
           final remaining = row['remaining_minor'] as int;
-          return due != null && due <= date && remaining > 0
+          return due != null && due.compareTo(date) <= 0 && remaining > 0
               ? total + remaining
               : total;
         });
@@ -98,7 +98,7 @@ class DailySummaryRepository {
           final due = row['due_date'] as String?;
           final remaining = row['remaining_minor'] as int;
           return row['status'] != 'CANCELLED' &&
-                  due != null && due <= date && remaining > 0
+                  due != null && due.compareTo(date) <= 0 && remaining > 0
               ? total + remaining
               : total;
         });

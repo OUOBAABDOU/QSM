@@ -404,7 +404,7 @@ class _ProductFormState extends State<ProductForm> {
                           controller: _sale,
                           keyboardType: const TextInputType.numberWithOptions(
                               decimal: true),
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                               labelText: 'Prix de vente ($_currencyCode)',
                               helperText: 'Tarif détail'),
                           validator: _validNumber))

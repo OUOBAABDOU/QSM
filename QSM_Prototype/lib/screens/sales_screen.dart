@@ -437,7 +437,8 @@ class _SalesScreenState extends State<SalesScreen> {
                     ),
                     IconButton(
                       tooltip: 'Nouveau client',
-                      onPressed: () => _newCustomer(context, sales, reload),
+                      onPressed: () => _newCustomer(
+                          context, sales, data.currencyCode, reload),
                       icon: const Icon(Icons.person_add_outlined),
                     ),
                   ],
@@ -513,7 +514,7 @@ class _SalesScreenState extends State<SalesScreen> {
                     ),
                     itemCount: products.length,
                     itemBuilder: (context, index) =>
-                        _productCard(products[index], data),
+                        _productCard(products[index], data, reload),
                   ),
           ),
         ],
@@ -553,7 +554,7 @@ class _SalesScreenState extends State<SalesScreen> {
     });
   }
 
-  Widget _productCard(Product product, _SalesView data) {
+  Widget _productCard(Product product, _SalesView data, VoidCallback reload) {
     final available = data.availableByProduct[product.id];
     final cartEntries = _cart.values
         .where((entry) => entry.productId == product.id)
@@ -1272,7 +1273,7 @@ class _SalesScreenState extends State<SalesScreen> {
                     : () => _newDocument(context, sales, data, reload,
                         isSale: false)),
           workflowAction('Nouveau client', Icons.person_add_outlined,
-              () => _newCustomer(context, sales, reload)),
+              () => _newCustomer(context, sales, data.currencyCode, reload)),
         ]),
         const SizedBox(height: 12),
         if (openTables.isNotEmpty) ...[
@@ -1374,7 +1375,8 @@ class _SalesScreenState extends State<SalesScreen> {
   }
 
   Future<void> _newCustomer(
-      BuildContext context, SalesRepository sales, VoidCallback reload) async {
+      BuildContext context, SalesRepository sales, String currencyCode,
+      VoidCallback reload) async {
     var code = '', name = '', phone = '', email = '', type = 'INDIVIDUAL';
     var credit = 0;
     final actor = SessionScope.of(context);
@@ -1387,7 +1389,7 @@ class _SalesScreenState extends State<SalesScreen> {
           initial: type),
       workflowText('Téléphone', (value) => phone = value),
       workflowText('Adresse e-mail', (value) => email = value),
-      workflowMoney('Plafond de crédit en ${data.currencyCode}', (value) => credit = value,
+      workflowMoney('Plafond de crédit en $currencyCode', (value) => credit = value,
           initial: 0),
     ], () async {
       await sales.createCustomer(
@@ -1636,7 +1638,7 @@ class _SalesScreenState extends State<SalesScreen> {
           doc['credit_state'] == null &&
           (session?.can('sales.create') ?? true) &&
           (isSale || data.locations.isNotEmpty);
-      final canRemoveTableLines = canAct && serviceTable?.isNotEmpty == true;
+      final canRemoveTableLines = canAct && serviceTable.isNotEmpty;
       final otherOpenTables = data.documents
           .where((row) =>
               row['id'] != id &&
@@ -1730,7 +1732,7 @@ class _SalesScreenState extends State<SalesScreen> {
                           onTap: canIssue && canReturn
                               ? () => openCommercialDocument(
                                   dialog,
-                                  session!,
+                                  session,
                                   CommercialDocumentKind.consignmentReturn,
                                   returned['id'] as String)
                               : null,

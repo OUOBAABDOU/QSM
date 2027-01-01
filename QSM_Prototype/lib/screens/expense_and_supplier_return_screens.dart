@@ -4,7 +4,6 @@ import 'package:uuid/uuid.dart';
 import '../core/format/qsm_money_formatter.dart';
 import '../data/currency_settings.dart';
 import '../data/expense_repository.dart';
-import '../data/money.dart';
 import '../data/supplier_returns_repository.dart';
 import '../widgets/save_dialog.dart';
 import '../widgets/workflow_widgets.dart';
