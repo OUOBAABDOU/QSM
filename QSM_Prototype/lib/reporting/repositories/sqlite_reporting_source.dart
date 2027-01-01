@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import '../../data/contacts_repository.dart';
+import '../../data/currency_settings.dart';
 import '../../data/security_repository.dart';
 import '../../data/stock_repository.dart';
 import '../models/report_models.dart';
@@ -9,8 +10,10 @@ import 'reporting_data_source.dart';
 class SqliteReportingSource implements QsmReportingDataSource {
   SqliteReportingSource(this.session);
   final QsmSession session;
-  static const currency = ContactsRepository.currency;
   static const quantityScale = 1000;
+
+  Future<String> currencyCode() =>
+      configuredCurrencyCode(session.repository.db);
 
   List<Object?> _filter(DateRange period, String? location) => [
         period.from.toIso8601String().substring(0, 10),
@@ -42,10 +45,11 @@ class SqliteReportingSource implements QsmReportingDataSource {
       {required DateRange period, String? locationId}) async {
     if (!await _finance()) return null;
     final db = session.repository.db;
+    final currency = await currencyCode();
     final rows = await db.rawQuery('''
       SELECT COUNT(*) AS count, COALESCE(SUM(CAST(ROUND(d.subtotal*100) AS INTEGER)),0) AS gross,
         COALESCE(SUM(CAST(ROUND(d.discount_total*100) AS INTEGER)),0) AS discount,
-        COALESCE(SUM(CAST(ROUND(d.grand_total*100) AS INTEGER)),0) AS total
+        COALESCE(SUM(CAST(ROUND((d.grand_total-d.consignment_total)*100) AS INTEGER)),0) AS total
       FROM sales_documents d WHERE $_salesFilter
     ''', _filter(period, locationId));
     final returns = await db.rawQuery('''
@@ -68,6 +72,7 @@ class SqliteReportingSource implements QsmReportingDataSource {
       {required DateRange period, String? locationId, int limit = 10}) async {
     if (!await _finance()) return null;
     final filter = _filter(period, locationId);
+    final currency = await currencyCode();
     final rows = await session.repository.db.rawQuery('''
       SELECT p.id, p.name, p.image_data, SUM(x.quantity) AS quantity, SUM(x.total) AS total FROM (
         SELECT sl.product_id, sl.quantity, CAST(ROUND(sl.line_total*100) AS INTEGER) AS total

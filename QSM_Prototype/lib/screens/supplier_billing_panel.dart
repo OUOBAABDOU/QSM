@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
+import '../core/format/qsm_money_formatter.dart';
 import '../data/app_database.dart';
+import '../data/currency_settings.dart';
 import '../data/money.dart';
 import '../data/purchase_repository.dart';
 import '../data/supplier_billing_repository.dart';
@@ -15,6 +17,7 @@ typedef _BillingData = ({
   List<DatabaseRow> balances,
   List<DatabaseRow> suppliers,
   List<DatabaseRow> orders,
+  String currencyCode,
 });
 
 class SupplierBillingPanel extends StatelessWidget {
@@ -28,17 +31,19 @@ class SupplierBillingPanel extends StatelessWidget {
     return WorkflowPage<_BillingData>(
       writePermission: 'purchases.manage',
       load: () async {
-        final (invoices, balances, suppliers, orders) = await (
+        final (invoices, balances, suppliers, orders, currencyCode) = await (
           billing.invoices(),
           billing.supplierBalances(),
           purchases.suppliers(),
           purchases.purchaseOrders(),
+          configuredCurrencyCode(db),
         ).wait;
         return (
           invoices: invoices,
           balances: balances,
           suppliers: suppliers,
-          orders: orders
+          orders: orders,
+          currencyCode: currencyCode,
         );
       },
       content: (context, data, reload) => workflowList([
@@ -56,13 +61,12 @@ class SupplierBillingPanel extends StatelessWidget {
         for (final row in data.invoices)
           ListTile(
             title: Text("${row['invoice_number']} · ${row['supplier_name']}"),
-            subtitle: Text(
-                "${_status(row['status'])} · reste ${formatAmount(row['remaining_minor'] as int)}"),
-            onTap: () => _details(context, billing, row),
+            subtitle: Text(_invoiceSubtitle(row, data.currencyCode)),
+            onTap: () => _details(context, billing, row, data.currencyCode),
             trailing: (row['remaining_minor'] as int) > 0 &&
                     row['status'] != 'CANCELLED'
                 ? TextButton(
-                    onPressed: () => _pay(context, billing, row, reload),
+                    onPressed: () => _pay(context, billing, row, data.currencyCode, reload),
                     child: const Text('Régler'))
                 : null,
           ),
@@ -73,7 +77,7 @@ class SupplierBillingPanel extends StatelessWidget {
           for (final row in data.balances)
             ListTile(
                 title: Text(row['name'] as String),
-                trailing: Text(formatAmount(row['balance_minor'] as int))),
+                trailing: Text(_money(row['balance_minor'] as int, data.currencyCode))),
         ],
       ]),
     );
@@ -86,6 +90,29 @@ class SupplierBillingPanel extends StatelessWidget {
         'CANCELLED' => 'Annulée',
         _ => status.toString(),
       };
+
+  String _money(int amount, String currencyCode) =>
+      QsmMoneyFormatter.formatMinor(amount, currencyCode: currencyCode);
+
+  String _dueLabel(String value) {
+    final due = DateTime.tryParse(value);
+    if (due == null) return 'Échéance à vérifier';
+    final today = DateUtils.dateOnly(DateTime.now());
+    final days = DateUtils.dateOnly(due).difference(today).inDays;
+    if (days < 0) return 'En retard de ${-days} jour(s) · échéance $value';
+    if (days == 0) return 'Échéance aujourd’hui · $value';
+    return 'Échéance dans $days jour(s) · $value';
+  }
+
+  String _invoiceSubtitle(DatabaseRow row, String currencyCode) {
+    final remaining = row['remaining_minor'] as int;
+    final due = row['due_date'] as String?;
+    return [
+      _status(row['status']),
+      'Reste ${_money(remaining, currencyCode)}',
+      if (remaining > 0 && due != null) _dueLabel(due),
+    ].join(' · ');
+  }
 
   Future<void> _create(BuildContext context, SupplierBillingRepository billing,
       _BillingData data, VoidCallback reload) async {
@@ -137,7 +164,7 @@ class SupplierBillingPanel extends StatelessWidget {
                                   'Quantité', (value) => line.quantity = value,
                                   initial: '1', positive: true)),
                           Expanded(
-                              child: workflowNumber('Prix unitaire',
+                              child: workflowNumber('Prix unitaire (${data.currencyCode})',
                                   (value) => line.price = value)),
                           Expanded(
                               child: workflowNumber(
@@ -178,7 +205,7 @@ class SupplierBillingPanel extends StatelessWidget {
   }
 
   Future<void> _details(BuildContext context, SupplierBillingRepository billing,
-      DatabaseRow row) async {
+      DatabaseRow row, String currencyCode) async {
     try {
       final id = row['id'] as String;
       final (lines, payments) =
@@ -189,22 +216,22 @@ class SupplierBillingPanel extends StatelessWidget {
         if (row['order_number'] case final String number)
           Text('Commande $number'),
         Text(
-            "Total ${formatAmount(row['total_minor'] as int)} · reste ${formatAmount(row['remaining_minor'] as int)}"),
-        if (row['due_date'] case final String due) Text('Échéance $due'),
+            "Total ${_money(row['total_minor'] as int, currencyCode)} · reste ${_money(row['remaining_minor'] as int, currencyCode)}"),
+        if (row['due_date'] case final String due) Text(_dueLabel(due)),
         for (final line in lines)
           ListTile(
             title: Text(line['description'] as String),
             subtitle: Text(
                 "${quantityText(line['quantity'] as num)} · taxe ${quantityText(line['tax_rate'] as num)} %"),
-            trailing: Text(formatAmount(
-                (line['subtotal_minor'] as int) + (line['tax_minor'] as int))),
+            trailing: Text(_money(
+                (line['subtotal_minor'] as int) + (line['tax_minor'] as int), currencyCode)),
           ),
         if (payments.isNotEmpty) ...[
           const Divider(),
           Text('Règlements', style: Theme.of(context).textTheme.titleMedium),
           for (final payment in payments)
             ListTile(
-              title: Text(formatAmount(payment['amount_minor'] as int)),
+              title: Text(_money(payment['amount_minor'] as int, currencyCode)),
               subtitle: Text([
                 paymentMethods[payment['payment_method']],
                 payment['reference'],
@@ -219,7 +246,7 @@ class SupplierBillingPanel extends StatelessWidget {
   }
 
   Future<void> _pay(BuildContext context, SupplierBillingRepository billing,
-      DatabaseRow row, VoidCallback reload) async {
+      DatabaseRow row, String currencyCode, VoidCallback reload) async {
     final actor = SessionScope.of(context);
     final key = const Uuid().v4();
     var amount = 0;
@@ -229,8 +256,8 @@ class SupplierBillingPanel extends StatelessWidget {
         'Régler la facture',
         [
           Text(
-              "Reste à régler  ${formatAmount(row['remaining_minor'] as int)}"),
-          workflowMoney('Montant du règlement', (value) => amount = value,
+              "Reste à régler  ${_money(row['remaining_minor'] as int, currencyCode)}"),
+          workflowMoney('Montant du règlement ($currencyCode)', (value) => amount = value,
               positive: true),
           workflowSelect(
               'Mode de paiement', paymentMethods, (value) => method = value!,

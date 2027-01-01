@@ -244,6 +244,11 @@ class MobileStoreApi {
                   purchaseReceiptOperation =>
                     'purchases.manage',
                   'DELIVERY' => 'deliveries.manage',
+                  'CONSIGNMENT' =>
+                    body['consignment_return'] is Map &&
+                            (body['consignment_return'] as Map)['settlement'] == 'account'
+                        ? 'sales.return'
+                        : 'cash.manage',
                   _ => 'stock.adjust',
                 });
             return MobileStoreLedger.accept(txn, device, actor, body);

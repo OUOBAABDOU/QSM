@@ -65,6 +65,10 @@ class _ActivityConfigurationScreenState
       'canette',
       'casier',
       'verre',
+      'portion',
+      'assiette',
+      'brochette',
+      'plat',
     };
     const suggestedFields = {
       'Marque',

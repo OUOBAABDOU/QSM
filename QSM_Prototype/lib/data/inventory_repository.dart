@@ -102,7 +102,9 @@ class InventoryRepository {
                 await StockRepository.balanceIn(txn, product, location);
             if (!_same(snapshot, current)) {
               throw StateError(
-                  'Le stock a évolué depuis l’ouverture. Refaire le comptage sur un nouvel inventaire.');
+                  'Le stock de ${line['sku']} · ${line['product_name']} a changé depuis l’ouverture '
+                  '(${snapshot.toStringAsFixed(6)} → ${current.toStringAsFixed(6)} ${line['unit']}). '
+                  'Annule cet inventaire puis ouvre un nouveau comptage.');
             }
             final delta = counted - snapshot;
             if (_same(delta.toDouble(), 0)) continue;

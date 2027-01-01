@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../data/app_database.dart';
+import '../data/currency_settings.dart';
 import '../data/sales_repository.dart';
 import '../data/site_repository.dart';
 import '../data/stock_repository.dart';
@@ -106,7 +107,8 @@ typedef _SiteData = (
   List<DatabaseRow>,
   List<DatabaseRow>,
   List<DatabaseRow>,
-  double
+  double,
+  String
 );
 
 class _SiteWorkScreen extends StatelessWidget {
@@ -119,14 +121,18 @@ class _SiteWorkScreen extends StatelessWidget {
   Widget build(BuildContext context) => WorkflowPage<_SiteData>(
         title: 'Suivi du chantier',
         writePermission: 'sites.manage',
-        load: () => (
-          repository.listSites(siteId: id),
-          repository.siteBalances(id),
-          repository.siteHistory(id),
-          repository.estimatedSiteCost(id)
-        ).wait,
+        load: () async {
+          final (sites, balances, history, cost) = await (
+            repository.listSites(siteId: id),
+            repository.siteBalances(id),
+            repository.siteHistory(id),
+            repository.estimatedSiteCost(id),
+          ).wait;
+          return (sites, balances, history, cost,
+              await configuredCurrencyCode(repository.db));
+        },
         content: (context, data, reload) {
-          final (sites, balances, history, cost) = data;
+          final (sites, balances, history, cost, currencyCode) = data;
           final site = sites.single;
           final status = site['status'] as String;
           return workflowList([
@@ -137,13 +143,13 @@ class _SiteWorkScreen extends StatelessWidget {
                     Icons.swap_horiz,
                     movement != _SiteMovement.dispatch && balances.isEmpty
                         ? null
-                        : () => _move(context, movement, balances, reload)),
+                        : () => _move(context, movement, balances, currencyCode, reload)),
             workflowAction('Changer le statut', Icons.edit_outlined,
                 () => _change(context, status, reload)),
           ], [
             Text("${site['name']} · ${_siteStatuses[status]}",
                 style: Theme.of(context).textTheme.titleLarge),
-            Text('Coût net affecté estimé  ${cost.toStringAsFixed(2)}'),
+            Text('Coût net affecté estimé  ${cost.toStringAsFixed(2)} $currencyCode'),
             const Divider(),
             Text('Disponible sur le chantier',
                 style: Theme.of(context).textTheme.titleMedium),
@@ -195,7 +201,7 @@ class _SiteWorkScreen extends StatelessWidget {
   }
 
   Future<void> _move(BuildContext context, _SiteMovement movement,
-      List<DatabaseRow> balances, VoidCallback reload) async {
+      List<DatabaseRow> balances, String currencyCode, VoidCallback reload) async {
     try {
       final stock = StockRepository();
       final isDispatch = movement == _SiteMovement.dispatch;
@@ -228,7 +234,7 @@ class _SiteWorkScreen extends StatelessWidget {
               initial: location),
         workflowNumber('Quantité', (value) => quantity = value,
             initial: '1', positive: true),
-        workflowNumber('Coût unitaire', (value) => cost = value, initial: '0'),
+        workflowNumber('Coût unitaire ($currencyCode)', (value) => cost = value, initial: '0'),
         if (!isConsumption)
           workflowText('Référence', (value) => reference = value),
         workflowText('Note', (value) => note = value),

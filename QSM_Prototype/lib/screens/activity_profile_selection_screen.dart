@@ -107,7 +107,7 @@ class _ActivityProfileSelectionScreenState
       ActivityProfile.clothing => 'Habillement et mode',
       ActivityProfile.food => 'Alimentation et restauration',
       ActivityProfile.services => 'Services et prestations',
-      ActivityProfile.maquis => 'Bar et boissons',
+      ActivityProfile.maquis => 'Bar, boissons et restauration',
     };
   }
 }

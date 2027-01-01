@@ -33,7 +33,8 @@ Future<void> createStoreOutgoingOperations(DatabaseExecutor db,
     bool customers = false,
     bool transfers = false,
     bool adjustments = false,
-    bool deliveries = false}) async {
+    bool deliveries = false,
+    bool consignment = false}) async {
   final kinds = [
     "'RECEIPT','SALE','PAYMENT'",
     if (purchases) "'PURCHASE_ORDER','PURCHASE_RECEIPT'",
@@ -41,6 +42,7 @@ Future<void> createStoreOutgoingOperations(DatabaseExecutor db,
     if (transfers) "'TRANSFER'",
     if (adjustments) "'ADJUSTMENT'",
     if (deliveries) "'DELIVERY'",
+    if (consignment) "'CONSIGNMENT'",
   ].join(',');
   await db.execute('''
     CREATE TABLE qsm_outgoing_operations (
@@ -70,7 +72,8 @@ Future<void> expandStoreOutgoingOperations(DatabaseExecutor db,
     {bool customers = false,
     bool transfers = false,
     bool adjustments = false,
-    bool deliveries = false}) async {
+    bool deliveries = false,
+    bool consignment = false}) async {
   await db.execute('''
     ALTER TABLE qsm_outgoing_operations RENAME TO qsm_outgoing_operations_old
   ''');
@@ -80,7 +83,8 @@ Future<void> expandStoreOutgoingOperations(DatabaseExecutor db,
       customers: customers,
       transfers: transfers,
       adjustments: adjustments,
-      deliveries: deliveries);
+      deliveries: deliveries,
+      consignment: consignment);
   const columns = '''
     rowid, id, store_id, server_login, kind, reference, actor_user_id, payload,
     created_at, state, server_position, review_reason, evidence

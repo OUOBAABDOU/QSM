@@ -147,10 +147,10 @@ class StockTraceability {
     });
   }
 
-  Future<List<Map<String, Object?>>> expiries() async {
+  Future<List<Map<String, Object?>>> expiries({String? locationId}) async {
     await session.check('stock.read');
     return _db.rawQuery('''
-      SELECT l.*, p.name AS product_name, sl.name AS location_name,
+      SELECT l.*, p.name AS product_name, p.unit, sl.name AS location_name,
         SUM(CASE WHEN m.to_location_id = sl.id THEN m.quantity ELSE 0 END -
             CASE WHEN m.from_location_id = sl.id THEN m.quantity ELSE 0 END) AS quantity
       FROM stock_lots l JOIN products p ON p.id = l.product_id
@@ -159,7 +159,8 @@ class StockTraceability {
       LEFT JOIN stock_alert_rules r ON r.product_id = l.product_id AND r.location_id = sl.id
       WHERE sl.active = 1 AND date(l.expiry_date) <=
         date('now','localtime','+' || COALESCE(r.expiry_warning_days,30) || ' days')
+        AND (? IS NULL OR sl.id = ?)
       GROUP BY l.id, sl.id HAVING quantity > 0 ORDER BY l.expiry_date
-    ''');
+    ''', [locationId, locationId]);
   }
 }

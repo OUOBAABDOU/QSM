@@ -10,6 +10,16 @@ class ProductUnitsRepository {
 
   final DatabaseExecutor db;
 
+  Future<void> saveBaseConsignment({required String productId, required int amountMinor, QsmSession? actor}) async {
+    if (amountMinor < 0) throw ArgumentError('La consigne ne peut pas être négative.');
+    await inTransaction(db, (txn) async {
+      await actor?.check('products.manage', executor: txn);
+      final changed = await txn.update('products', {'consignment_minor': amountMinor}, where: 'id = ? AND active = 1', whereArgs: [productId]);
+      if (changed != 1) throw StateError('Produit introuvable ou archivé.');
+      await actor?.audit(txn, 'PRODUCT_CONSIGNMENT_CHANGED', 'product', productId, details: {'amount_minor': amountMinor});
+    });
+  }
+
   Future<List<ProductUnit>> list({String? productId}) async {
     final rows = await db.query('product_unit_conversions',
         where: productId == null ? null : 'product_id = ?',
@@ -30,11 +40,12 @@ class ProductUnitsRepository {
     required String productId,
     required String name,
     required double stockFactor,
+    int consignmentMinor = 0,
     String? previousId,
     QsmSession? actor,
   }) async {
     final label = name.trim();
-    if (label.isEmpty || !stockFactor.isFinite || stockFactor <= 0) {
+    if (label.isEmpty || !stockFactor.isFinite || stockFactor <= 0 || consignmentMinor < 0) {
       throw ArgumentError(
           'Saisis un nom d’unité et un nombre d’unités de stock supérieur à zéro.');
     }
@@ -63,7 +74,7 @@ class ProductUnitsRepository {
           throw StateError(
               'Cette conversion a changé. Rouvre la fiche du produit.');
         }
-        if (previous.name == label && previous.stockFactor == stockFactor) {
+        if (previous.name == label && previous.stockFactor == stockFactor && previous.consignmentMinor == consignmentMinor) {
           return previous.id;
         }
         await txn.delete('product_unit_conversions',
@@ -75,11 +86,13 @@ class ProductUnitsRepository {
         'product_id': productId,
         'name': label,
         'stock_factor': stockFactor,
+        'consignment_minor': consignmentMinor,
       });
       await actor
           ?.audit(txn, 'PRODUCT_UNIT_SAVED', 'product', productId, details: {
         'name': label,
         'stock_factor': stockFactor,
+        'consignment_minor': consignmentMinor,
       });
       return id;
     });

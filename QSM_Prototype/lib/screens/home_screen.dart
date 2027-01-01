@@ -330,11 +330,18 @@ class _HomeScreenState extends State<HomeScreen> {
       if (can('sales.read'))
         module(
             'sales',
-            'Ventes',
-            Icons.point_of_sale,
+            _profile.activity == ActivityProfile.maquis
+                ? 'Vente boissons'
+                : 'Ventes',
+            _profile.activity == ActivityProfile.maquis
+                ? Icons.local_drink_outlined
+                : Icons.point_of_sale,
             SalesScreen(
               simplified: simplified,
-              initialTabIndex: _salesTabIndex,
+              maquisMode: _profile.activity == ActivityProfile.maquis,
+              initialTabIndex: _profile.activity == ActivityProfile.maquis
+                  ? 0
+                  : _salesTabIndex,
               onTabChanged: (index) => _salesTabIndex = index,
             ),
             'sales.read'),
@@ -406,6 +413,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ? SalesScreen(
                 startSale: true,
                 simplified: simplified,
+                maquisMode: _profile.activity == ActivityProfile.maquis,
                 initialTabIndex: 0,
                 onTabChanged: (index) => _salesTabIndex = index,
               )

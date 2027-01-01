@@ -37,6 +37,7 @@ class Product {
     this.professionalPrice,
     required this.minStock,
     this.description,
+    this.consignmentMinor = 0,
     this.imageBytes,
     required this.active,
   });
@@ -54,6 +55,7 @@ class Product {
   final double? professionalPrice;
   final double minStock;
   final String? description;
+  final int consignmentMinor;
   final Uint8List? imageBytes;
   final bool active;
 
@@ -77,6 +79,7 @@ class Product {
         professionalPrice: (map['professional_price'] as num?)?.toDouble(),
         minStock: (map['min_stock'] as num).toDouble(),
         description: map['description'] as String?,
+        consignmentMinor: (map['consignment_minor'] as num?)?.toInt() ?? 0,
         imageBytes: map['image_data'] as Uint8List?,
         active: (map['active'] as int) == 1,
       );

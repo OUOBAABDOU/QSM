@@ -450,12 +450,25 @@ class _Trace extends StatelessWidget {
             for (final row in expiries)
               ListTile(
                   title: Text("${row['lot_number']} · ${row['product_name']}"),
-                  subtitle:
-                      Text("${row['location_name']} · ${row['expiry_date']}"),
-                  trailing: Text(quantityText(row['quantity'] as num))),
+                  subtitle: Text(
+                      "${row['location_name']} · ${row['expiry_date']} · ${_expiryStatus(row['expiry_date'])}"),
+                  trailing: Text(
+                      "${quantityText(row['quantity'] as num)} ${row['unit']}")),
           ]);
         },
       );
+
+  String _expiryStatus(Object? value) {
+    final expiry = DateTime.tryParse(value?.toString() ?? '');
+    if (expiry == null) return 'Date à vérifier';
+    final today = DateTime.now();
+    final days = DateTime(expiry.year, expiry.month, expiry.day)
+        .difference(DateTime(today.year, today.month, today.day))
+        .inDays;
+    if (days < 0) return 'Périmé depuis ${-days} jour(s)';
+    if (days == 0) return 'Expire aujourd’hui';
+    return 'Expire dans $days jour(s)';
+  }
 
   Future<void> _lot(BuildContext context, Map<String, String> products,
       VoidCallback reload) async {

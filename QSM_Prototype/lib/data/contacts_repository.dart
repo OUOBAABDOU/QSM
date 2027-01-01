@@ -3,6 +3,7 @@ import 'package:uuid/uuid.dart';
 
 import 'mobile_store_protocol.dart';
 import 'mobile_store_scope.dart';
+import 'currency_settings.dart';
 import 'money.dart';
 import 'operation_transaction.dart';
 import 'sales_repository.dart';
@@ -15,7 +16,7 @@ class ContactsRepository {
   final QsmSession session;
   Database get _db => session.repository.db;
   final _uuid = const Uuid();
-  static const currency = 'LOCAL';
+  static const currency = 'XOF';
 
   static Future<String> statementSource(DatabaseExecutor db) async =>
       _statementQuery(await hasSharedCredit(db));
@@ -41,6 +42,7 @@ class ContactsRepository {
     FROM cash_transactions t JOIN sales_documents d ON d.id = t.sale_id
     JOIN customers c ON c.id = d.customer_id
     WHERE t.transaction_type IN ('payment','refund')
+    AND (t.reference IS NULL OR t.reference != 'CONSIGNE')
     ${shared ? 'AND NOT EXISTS (SELECT 1 FROM qsm_store_credits b WHERE b.id = d.id)' : ''}
     UNION ALL
     SELECT sr.id, c.party_id, 'CUSTOMER', sr.created_at, 'Retour ' || sr.number, -sr.credit_minor, 0, 0
@@ -59,6 +61,12 @@ class ContactsRepository {
     FROM purchase_returns r JOIN purchase_receipt_lines rl ON rl.id = r.receipt_line_id
     JOIN purchase_receipts pr ON pr.id = rl.receipt_id
     JOIN purchase_orders po ON po.id = pr.purchase_order_id JOIN suppliers s ON s.id = po.supplier_id
+    UNION ALL
+    SELECT e.id, c.party_id, 'CUSTOMER', e.created_at,
+      CASE e.entry_type WHEN 'credit' THEN 'Consigne rendue · crédit'
+        WHEN 'redeem' THEN 'Crédit consigne consommé' WHEN 'writeoff' THEN 'Consigne déduite de la vente' ELSE 'Crédit consigne utilisé' END,
+      CASE e.entry_type WHEN 'redeem' THEN e.amount_minor ELSE -e.amount_minor END, 0, 0
+    FROM consignment_account_entries e JOIN customers c ON c.id = e.customer_id
     ${shared ? _sharedStatement : ''}
   ''';
 
@@ -132,6 +140,28 @@ class ContactsRepository {
         orderBy: 'is_default DESC, line1');
   }
 
+  Future<int> availableConsignmentCredit(String party) async {
+    await _checkRead(party);
+    final customers = await _db.query('customers',
+        columns: ['id'], where: 'party_id = ?', whereArgs: [party], limit: 1);
+    if (customers.isEmpty) return 0;
+    final customerId = customers.single['id'] as String;
+    if (await MobileStoreScope.of(_db) == MobileStoreScope.standalone) {
+      final row = (await _db.rawQuery('''
+        SELECT COALESCE(SUM(CASE entry_type
+          WHEN 'credit' THEN amount_minor WHEN 'apply' THEN -amount_minor ELSE 0 END),0) AS balance
+        FROM consignment_account_entries WHERE customer_id = ?
+      ''', [customerId])).single;
+      return (row['balance'] as num).toInt().clamp(0, 9007199254740991).toInt();
+    }
+    final row = (await _db.rawQuery('''
+      SELECT COALESCE(-SUM(signed_minor),0) AS balance
+      FROM qsm_store_customer_entries WHERE customer_id = ?
+        AND (description LIKE 'Consigne rendue%' OR description LIKE 'Crédit consigne utilisé%')
+    ''', [customerId])).single;
+    return (row['balance'] as num).toInt().clamp(0, 9007199254740991).toInt();
+  }
+
   Future<bool> _checkRead([String? party]) async {
     if (session.can('contacts.manage')) {
       await session.check('contacts.manage');
@@ -162,8 +192,86 @@ class ContactsRepository {
         amountInMinorUnits(row['credit_limit'] as num);
   }
 
+  Future<String> currencyCode() => configuredCurrencyCode(_db);
+
   Future<bool> usesHostForClients() async =>
       await MobileStoreScope.of(_db) == MobileStoreScope.guest;
+
+  Future<void> updateParty({
+    required String partyId,
+    required String code,
+    required String name,
+    required String type,
+    String? phone,
+    String? email,
+  }) async {
+    if (code.trim().isEmpty || name.trim().isEmpty ||
+        !{'PERSON', 'COMPANY'}.contains(type)) {
+      throw ArgumentError('Code, nom et type de contact obligatoires.');
+    }
+    await _db.transaction((txn) async {
+      if (await MobileStoreScope.of(txn) == MobileStoreScope.guest) {
+        throw StateError('Modifie cette fiche sur l’hôte du magasin.');
+      }
+      final rows = await txn.query('qsm_parties',
+          where: 'id = ?', whereArgs: [partyId], limit: 1);
+      if (rows.isEmpty) throw StateError('Contact introuvable.');
+      final roleRows = await txn.query('qsm_party_roles',
+          columns: ['role_code'], where: 'party_id = ?', whereArgs: [partyId]);
+      final roles = roleRows.map((row) => row['role_code'] as String).toSet();
+      if (roles.length == 1 && roles.contains('CUSTOMER')) {
+        await session.check('customers.manage', executor: txn);
+      } else {
+        await session.check('contacts.manage', executor: txn);
+        if (roles.contains('CUSTOMER')) {
+          await session.check('customers.manage', executor: txn);
+        }
+        if (roles.contains('SUPPLIER')) {
+          await session.check('suppliers.manage', executor: txn);
+        }
+      }
+      await txn.update(
+        'qsm_parties',
+        {
+          'party_code': code.trim(),
+          'display_name': name.trim(),
+          'party_type': type,
+          'phone': phone,
+          'email': email,
+          'updated_at': utcNow(),
+        },
+        where: 'id = ?',
+        whereArgs: [partyId],
+      );
+      final customerType = type == 'PERSON' ? 'INDIVIDUAL' : 'COMPANY';
+      await txn.update(
+        'customers',
+        {
+          'customer_code': code.trim(),
+          'customer_type': customerType,
+          'name': name.trim(),
+          'phone': phone,
+          'email': email,
+          'updated_at': utcNow(),
+        },
+        where: 'party_id = ?',
+        whereArgs: [partyId],
+      );
+      await txn.update(
+        'suppliers',
+        {
+          'code': code.trim(),
+          'name': name.trim(),
+          'phone': phone,
+          'email': email,
+          'updated_at': utcNow(),
+        },
+        where: 'party_id = ?',
+        whereArgs: [partyId],
+      );
+      await _audit(txn, 'PARTY_UPDATED', partyId);
+    });
+  }
 
   Future<String> createParty({
     required String code,

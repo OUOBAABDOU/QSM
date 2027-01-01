@@ -1,7 +1,8 @@
 enum CommercialDocumentKind {
   invoice('Facture', 'FAC', 'sales.read'),
   receipt('Reçu de paiement', 'REC', 'cash.manage'),
-  creditNote('Avoir client', 'AV', 'sales.return');
+  creditNote('Avoir client', 'AV', 'sales.return'),
+  consignmentReturn('Reçu de retour de consigne', 'RC', 'sales.return');
 
   const CommercialDocumentKind(this.title, this.prefix, this.sourcePermission);
 

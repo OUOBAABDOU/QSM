@@ -197,11 +197,12 @@ class StoreOperationQueue {
       };
 
   static Future<void> recordSale(Transaction txn, String id, String? actorId,
-      {String? registerId}) async {
+      {String? registerId,
+      Map<String, Object?>? consignmentCreditApplication}) async {
     final queue = await _active(txn, sale: true);
     if (queue == null) return;
     final sale = (await txn.query('sales_documents',
-            columns: ['document_number', 'grand_total'],
+            columns: ['document_number', 'grand_total', 'customer_id'],
             where: 'id = ?',
             whereArgs: [id]))
         .single;
@@ -224,7 +225,16 @@ class StoreOperationQueue {
         payments: payments,
         registerId: registerId,
         total: amountInMinorUnits(sale['grand_total'] as num),
-        extra: {'document': document});
+        extra: {
+          'document': document,
+          if (consignmentCreditApplication != null)
+            'consignment_credit_application': {
+              'id': consignmentCreditApplication['id'],
+              'customer_id': document['customer_id'],
+              'amount_minor': consignmentCreditApplication['signed_minor'],
+              'payment_entry_id': consignmentCreditApplication['payment_entry_id'],
+            },
+        });
   }
 
   static Future<void> recordCreditSale(
@@ -234,7 +244,7 @@ class StoreOperationQueue {
     String registerId,
     List<MobileRow> payments,
     MobileRow credit,
-  ) async {
+    {Map<String, Object?>? consignmentCreditApplication}) async {
     final queue = await _active(txn, sale: true);
     if (queue == null) throw StateError('Initialise le stock du magasin.');
     final id = sale['id'] as String;
@@ -257,7 +267,58 @@ class StoreOperationQueue {
         payments: payments,
         registerId: registerId,
         total: amountInMinorUnits(sale['grand_total'] as num),
-        extra: {'document': document});
+        extra: {
+          'document': document,
+          if (consignmentCreditApplication != null)
+            'consignment_credit_application': {
+              'id': consignmentCreditApplication['id'],
+              'customer_id': document['customer_id'],
+              'amount_minor': consignmentCreditApplication['signed_minor'],
+              'payment_entry_id': consignmentCreditApplication['payment_entry_id'],
+            },
+        });
+  }
+
+  static Future<void> recordConsignmentReturn(
+    Transaction txn, {
+    required String operationId,
+    required String consignmentLineId,
+    required String saleId,
+    required double quantity,
+    required int amountMinor,
+    required String settlement,
+    String? paymentMethod,
+    int creditMinor = 0,
+    int writeoffMinor = 0,
+    String? creditEntryId,
+    String? writeoffEntryId,
+    required String reason,
+    required String reference,
+    String? actorId,
+  }) async {
+    final queue = await _active(txn);
+    if (queue == null) {
+      throw StateError('La liaison au magasin ne permet pas de synchroniser ce retour.');
+    }
+    await queue._record(operationId, 'CONSIGNMENT', reference, actorId,
+        saleId: saleId,
+        extra: {
+          'consignment_return': {
+            'consignment_line_id': consignmentLineId,
+            'sale_id': saleId,
+            'quantity': quantity,
+            'amount_minor': amountMinor,
+            'settlement': settlement,
+            if (paymentMethod != null) 'payment_method': paymentMethod,
+            if (settlement == 'account') ...{
+              'credit_minor': creditMinor,
+              'writeoff_minor': writeoffMinor,
+              'credit_entry_id': creditEntryId,
+              'writeoff_entry_id': writeoffEntryId,
+            },
+            'reason': reason,
+          },
+        });
   }
 
   static Future<void> recordDelivery(
@@ -417,6 +478,7 @@ class StoreOperationQueue {
       'TRANSFER' => 'Transfert',
       'ADJUSTMENT' => 'Ajustement',
       'DELIVERY' => 'Livraison',
+      'CONSIGNMENT' => 'Retour de consigne',
       _ => 'Encaissement',
     };
     final givenReference = reference?.trim() ?? '';
@@ -424,14 +486,15 @@ class StoreOperationQueue {
     final requiredRole = {'RECEIPT', 'TRANSFER', 'ADJUSTMENT'}.contains(kind)
         ? 'STOCK_KEEPER'
         : 'CASHIER';
-    if (_link['role'] != 'OWNER' && _link['role'] != requiredRole) {
+    if (_link['role'] != 'OWNER' && _link['role'] != requiredRole &&
+        !(kind == 'CONSIGNMENT' && _link['role'] == 'MANAGER')) {
       reason ??=
           'Le compte serveur associé ne peut pas partager cette opération.';
     }
     if (number.runes.length > 240 ||
         movements.length > 500 ||
         payments.length > 50 ||
-        (!{'PAYMENT', creditPaymentOperation, 'DELIVERY'}.contains(kind) &&
+        (!{'PAYMENT', creditPaymentOperation, 'DELIVERY', 'CONSIGNMENT'}.contains(kind) &&
             movements.isEmpty) ||
         (total != null && total > _maxMinor) ||
         payments.any((p) => (p['amount_minor'] as int) > _maxMinor)) {

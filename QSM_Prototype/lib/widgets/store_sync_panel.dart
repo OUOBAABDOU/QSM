@@ -110,14 +110,17 @@ Widget storeServerPassword(ValueChanged<String> save) => QsmPasswordField(
     );
 
 class StoreSharedPayment extends StatelessWidget {
-  const StoreSharedPayment(this.payment, {super.key});
+  const StoreSharedPayment(this.payment,
+      {super.key, this.currencyCode = 'XOF'});
 
   final Map<String, Object?> payment;
+  final String currencyCode;
 
   @override
   Widget build(BuildContext context) {
-    final amount =
-        QsmMoneyFormatter.formatMinor(payment['amount_minor'] as int);
+    final amount = QsmMoneyFormatter.formatMinor(
+        payment['amount_minor'] as int,
+        currencyCode: currencyCode);
     final date =
         _time(context, DateTime.parse(payment['accepted_at'] as String));
     final method = paymentMethods[payment['method']]!;

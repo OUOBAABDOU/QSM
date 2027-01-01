@@ -98,6 +98,7 @@ class SalesRepository {
     String? validUntil,
     String? notes,
     String? createdBy,
+    String? serviceTable,
   }) async {
     final suppliedNumber = number?.trim() ?? '';
     if (lines.isEmpty || !['QUOTE', 'SALE'].contains(type)) {
@@ -105,6 +106,10 @@ class SalesRepository {
     }
     final saleChannel =
         channel ?? (type == 'SALE' ? tariff?.saleChannel : null);
+    final tableName = serviceTable?.trim();
+    if (tableName != null && tableName.isNotEmpty && type != 'SALE') {
+      throw ArgumentError('Une table ne peut être liée qu’à une vente.');
+    }
     if (type == 'SALE' &&
         (locationId == null ||
             !['RETAIL', 'WHOLESALE'].contains(saleChannel) ||
@@ -136,7 +141,9 @@ class SalesRepository {
           : suppliedNumber;
       final units = ProductUnitsRepository(txn);
       var subtotal = 0, discounts = 0, taxes = 0;
+      var consignment = 0;
       final prepared = <Map<String, Object?>>[];
+      final consignmentLines = <Map<String, Object?>>[];
       for (final line in lines) {
         final stock = await units.forLine(
           productId: line.productId,
@@ -148,11 +155,18 @@ class SalesRepository {
         final discount = (base * line.discountRate / 100).round();
         final taxable = base - discount;
         final tax = (taxable * line.taxRate / 100).round();
+        final productRows = await txn.query('products', columns: ['unit', 'consignment_minor'], where: 'id = ?', whereArgs: [line.productId]);
+        if (productRows.isEmpty) throw StateError('Produit introuvable.');
+        final conversion = line.conversionId == null ? null : (await units.list(productId: line.productId)).where((unit) => unit.id == line.conversionId).firstOrNull;
+        final depositEach = conversion?.consignmentMinor ?? (productRows.single['consignment_minor'] as num?)?.toInt() ?? 0;
+        final deposit = (depositEach * line.quantity).round();
+        final saleLineId = _id();
         subtotal += base;
         discounts += discount;
         taxes += tax;
+        consignment += deposit;
         prepared.add({
-          'id': _id(),
+          'id': saleLineId,
           'document_id': id,
           'product_id': line.productId,
           'quantity': stock.quantity,
@@ -165,8 +179,9 @@ class SalesRepository {
           'line_total': (taxable + tax) / 100,
           ...stock.snapshot,
         });
+        if (deposit > 0) consignmentLines.add({'id': _id(), 'sale_line_id': saleLineId, 'unit_name': conversion?.name ?? productRows.single['unit'], 'units_sold': line.quantity, 'amount_minor': deposit});
       }
-      final total = subtotal - discounts + taxes;
+      final total = subtotal - discounts + taxes + consignment;
       amountInMinorUnits(total / 100);
       if (customerId != null) {
         final customer = await txn.query('customers',
@@ -184,6 +199,8 @@ class SalesRepository {
         'sale_channel': saleChannel,
         if (tariff != null) 'pricing_tier': tariff.code,
         'payment_mode': paymentMode,
+        if (tableName != null && tableName.isNotEmpty)
+          'service_table': tableName,
         'customer_id': customerId,
         'location_id': locationId,
         'document_date': now,
@@ -193,6 +210,7 @@ class SalesRepository {
         'discount_total': discounts / 100,
         'tax_total': taxes / 100,
         'grand_total': total / 100,
+        'consignment_total': consignment / 100,
         'notes': notes,
         'created_by': createdBy,
         'created_at': now,
@@ -201,8 +219,115 @@ class SalesRepository {
       for (final line in prepared) {
         await txn.insert('sales_document_lines', line);
       }
+      for (final line in consignmentLines) { await txn.insert('sale_consignment_lines', line); }
     });
     return id;
+  }
+
+  Future<void> appendLinesToDraft({
+    required String documentId,
+    required List<SaleLineInput> lines,
+    QsmSession? actor,
+  }) async {
+    if (lines.isEmpty ||
+        lines.any((line) =>
+            !line.quantity.isFinite ||
+            line.quantity <= 0 ||
+            !line.unitPrice.isFinite ||
+            line.unitPrice < 0 ||
+            !line.discountRate.isFinite ||
+            line.discountRate < 0 ||
+            line.discountRate > 100 ||
+            !line.taxRate.isFinite ||
+            line.taxRate < 0 ||
+            line.taxRate > 100)) {
+      throw ArgumentError('Les lignes ajoutées à la commande sont invalides.');
+    }
+    await inTransaction(db, (txn) async {
+      await actor?.check('sales.create', executor: txn);
+      final document = await _draftSale(txn, documentId);
+      if ((document['service_table'] as String?)?.isNotEmpty != true) {
+        throw StateError('Cette vente n’est pas une addition de table.');
+      }
+      final reservations = await txn.query(
+        'sale_stock_reservations',
+        columns: ['id'],
+        where: _reservationForSale,
+        whereArgs: [documentId],
+        limit: 1,
+      );
+      if (reservations.isNotEmpty) {
+        throw StateError(
+            'Libère la réservation de stock avant d’ajouter des articles.');
+      }
+      final units = ProductUnitsRepository(txn);
+      var subtotal = 0, discounts = 0, taxes = 0;
+      var consignment = 0;
+      final prepared = <Map<String, Object?>>[];
+      final consignmentLines = <Map<String, Object?>>[];
+      for (final line in lines) {
+        final stock = await units.forLine(
+          productId: line.productId,
+          quantity: line.quantity,
+          unitPrice: line.unitPrice,
+          conversionId: line.conversionId,
+        );
+        final base = amountInMinorUnits(line.quantity * line.unitPrice);
+        final discount = (base * line.discountRate / 100).round();
+        final taxable = base - discount;
+        final tax = (taxable * line.taxRate / 100).round();
+        final productRows = await txn.query('products', columns: ['unit', 'consignment_minor'], where: 'id = ?', whereArgs: [line.productId]);
+        if (productRows.isEmpty) throw StateError('Produit introuvable.');
+        final conversion = line.conversionId == null ? null : (await units.list(productId: line.productId)).where((unit) => unit.id == line.conversionId).firstOrNull;
+        final depositEach = conversion?.consignmentMinor ?? (productRows.single['consignment_minor'] as num?)?.toInt() ?? 0;
+        final deposit = (depositEach * line.quantity).round();
+        final saleLineId = _id();
+        subtotal += base;
+        discounts += discount;
+        taxes += tax;
+        consignment += deposit;
+        prepared.add({
+          'id': saleLineId,
+          'document_id': documentId,
+          'product_id': line.productId,
+          'quantity': stock.quantity,
+          'unit_price': stock.unitPrice,
+          'discount_rate': line.discountRate,
+          'tax_rate': line.taxRate,
+          'line_subtotal': base / 100,
+          'line_discount': discount / 100,
+          'line_tax': tax / 100,
+          'line_total': (taxable + tax) / 100,
+          ...stock.snapshot,
+        });
+        if (deposit > 0) consignmentLines.add({'id': _id(), 'sale_line_id': saleLineId, 'unit_name': conversion?.name ?? productRows.single['unit'], 'units_sold': line.quantity, 'amount_minor': deposit});
+      }
+      final nextSubtotal =
+          amountInMinorUnits(document['subtotal'] as num) + subtotal;
+      final nextDiscounts =
+          amountInMinorUnits(document['discount_total'] as num) + discounts;
+      final nextTaxes =
+          amountInMinorUnits(document['tax_total'] as num) + taxes;
+      final nextConsignment = amountInMinorUnits(document['consignment_total'] as num) + consignment;
+      final nextTotal = nextSubtotal - nextDiscounts + nextTaxes + nextConsignment;
+      for (final line in prepared) {
+        await txn.insert('sales_document_lines', line);
+      }
+      for (final line in consignmentLines) { await txn.insert('sale_consignment_lines', line); }
+      await txn.update(
+        'sales_documents',
+        {
+          'subtotal': nextSubtotal / 100,
+          'discount_total': nextDiscounts / 100,
+          'tax_total': nextTaxes / 100,
+          'grand_total': nextTotal / 100,
+          'consignment_total': nextConsignment / 100,
+          'updated_at': _now(),
+        },
+        where: 'id = ?',
+        whereArgs: [documentId],
+      );
+    });
   }
 
   static const _reservationForSale =
@@ -329,6 +454,334 @@ class SalesRepository {
     });
   }
 
+  /// Removes only an unvalidated sale draft created for a direct checkout.
+  /// A sale that reached validation is left untouched.
+  Future<void> discardDirectSaleDraft(String documentId,
+      {QsmSession? actor}) =>
+      inTransaction(db, (txn) async {
+        await actor?.check('sales.create', executor: txn);
+        final documents = await txn.query(
+          'sales_documents',
+          columns: ['id'],
+          where: 'id = ? AND document_type = ? AND status = ?',
+          whereArgs: [documentId, 'SALE', 'DRAFT'],
+          limit: 1,
+        );
+        if (documents.isEmpty) return;
+        final reservations = await txn.query(
+          'sale_stock_reservations',
+          columns: ['id'],
+          where: _reservationForSale,
+          whereArgs: [documentId],
+          limit: 1,
+        );
+        if (reservations.isNotEmpty) {
+          throw StateError('Cette vente a une réservation de stock active.');
+        }
+        await txn.delete('sales_document_lines',
+            where: 'document_id = ?', whereArgs: [documentId]);
+        await txn.delete('sales_documents',
+            where: 'id = ?', whereArgs: [documentId]);
+        await actor?.audit(
+          txn,
+          'DIRECT_SALE_DRAFT_DISCARDED',
+          'sales_document',
+          documentId,
+        );
+      });
+
+  Future<void> discardOpenTableOrder(String documentId,
+      {QsmSession? actor}) =>
+      inTransaction(db, (txn) async {
+        await actor?.check('sales.create', executor: txn);
+        final documents = await txn.query(
+          'sales_documents',
+          columns: ['id'],
+          where: '''id = ? AND document_type = 'SALE' AND status = 'DRAFT'
+            AND service_table IS NOT NULL AND trim(service_table) != '' ''',
+          whereArgs: [documentId],
+          limit: 1,
+        );
+        if (documents.isEmpty) {
+          throw StateError('Addition introuvable ou déjà encaissée.');
+        }
+        final reservations = await txn.query(
+          'sale_stock_reservations',
+          columns: ['id'],
+          where: _reservationForSale,
+          whereArgs: [documentId],
+          limit: 1,
+        );
+        if (reservations.isNotEmpty) {
+          throw StateError('Cette addition a une réservation de stock active.');
+        }
+        await txn.delete('sales_document_lines',
+            where: 'document_id = ?', whereArgs: [documentId]);
+        await txn.delete('sales_documents',
+            where: 'id = ?', whereArgs: [documentId]);
+        await actor?.audit(
+          txn,
+          'SERVICE_TABLE_ORDER_DISCARDED',
+          'sales_document',
+          documentId,
+        );
+      });
+
+  Future<bool> removeOpenTableLine({
+    required String documentId,
+    required String lineId,
+    QsmSession? actor,
+  }) =>
+      inTransaction(db, (txn) async {
+        await actor?.check('sales.create', executor: txn);
+        final document = await _draftSale(txn, documentId);
+        if ((document['service_table'] as String?)?.isNotEmpty != true) {
+          throw StateError('Cette ligne ne fait pas partie d’une addition.');
+        }
+        final reservations = await txn.query(
+          'sale_stock_reservations',
+          columns: ['id'],
+          where: _reservationForSale,
+          whereArgs: [documentId],
+          limit: 1,
+        );
+        if (reservations.isNotEmpty) {
+          throw StateError(
+              'Libère la réservation de stock avant de retirer un article.');
+        }
+        final rows = await txn.query(
+          'sales_document_lines',
+          where: 'id = ? AND document_id = ?',
+          whereArgs: [lineId, documentId],
+          limit: 1,
+        );
+        if (rows.isEmpty) throw StateError('Article introuvable dans l’addition.');
+        final line = rows.single;
+        final lineConsignment = (await txn.query('sale_consignment_lines',
+            columns: ['amount_minor'], where: 'sale_line_id = ?', whereArgs: [lineId], limit: 1))
+            .firstOrNull?['amount_minor'] as int? ?? 0;
+        final nextSubtotal = amountInMinorUnits(document['subtotal'] as num) -
+            amountInMinorUnits(line['line_subtotal'] as num);
+        final nextDiscounts =
+            amountInMinorUnits(document['discount_total'] as num) -
+                amountInMinorUnits(line['line_discount'] as num);
+        final nextTaxes = amountInMinorUnits(document['tax_total'] as num) -
+            amountInMinorUnits(line['line_tax'] as num);
+        await txn.delete('sales_document_lines',
+            where: 'id = ?', whereArgs: [lineId]);
+        final remaining = await txn.query(
+          'sales_document_lines',
+          columns: ['id'],
+          where: 'document_id = ?',
+          whereArgs: [documentId],
+          limit: 1,
+        );
+        if (remaining.isEmpty) {
+          await txn.delete('sales_documents',
+              where: 'id = ?', whereArgs: [documentId]);
+          await actor?.audit(
+              txn, 'SERVICE_TABLE_ORDER_DISCARDED', 'sales_document', documentId);
+          return true;
+        }
+        final nextConsignment = amountInMinorUnits(document['consignment_total'] as num) - lineConsignment;
+        final nextTotal = nextSubtotal - nextDiscounts + nextTaxes + nextConsignment;
+        await txn.update(
+          'sales_documents',
+          {
+            'subtotal': nextSubtotal / 100,
+            'discount_total': nextDiscounts / 100,
+            'tax_total': nextTaxes / 100,
+            'grand_total': nextTotal / 100,
+            'consignment_total': nextConsignment / 100,
+            'updated_at': _now(),
+          },
+          where: 'id = ?',
+          whereArgs: [documentId],
+        );
+        await actor?.audit(
+            txn, 'SERVICE_TABLE_LINE_REMOVED', 'sales_document', documentId,
+            details: {'line_id': lineId});
+        return false;
+      });
+
+  Future<void> moveOpenTableOrder({
+    required String documentId,
+    required String serviceTable,
+    QsmSession? actor,
+  }) async {
+    final table = serviceTable.trim();
+    if (table.isEmpty) throw ArgumentError('Saisis une table de destination.');
+    await inTransaction(db, (txn) async {
+      await actor?.check('sales.create', executor: txn);
+      final document = await _draftSale(txn, documentId);
+      if ((document['service_table'] as String?)?.isNotEmpty != true) {
+        throw StateError('Cette vente n’est pas une addition de table.');
+      }
+      final occupied = await txn.query(
+        'sales_documents',
+        columns: ['id'],
+        where: '''document_type = 'SALE' AND status = 'DRAFT'
+          AND service_table COLLATE NOCASE = ? AND id != ?''',
+        whereArgs: [table, documentId],
+        limit: 1,
+      );
+      if (occupied.isNotEmpty) {
+        throw StateError('La table $table a déjà une addition ouverte.');
+      }
+      await txn.update(
+        'sales_documents',
+        {'service_table': table, 'updated_at': _now()},
+        where: 'id = ?',
+        whereArgs: [documentId],
+      );
+      await actor?.audit(
+        txn,
+        'SERVICE_TABLE_ORDER_MOVED',
+        'sales_document',
+        documentId,
+        details: {
+          'previous_table': document['service_table'],
+          'service_table': table,
+        },
+      );
+    });
+  }
+
+  Future<void> setOpenTableCustomer({
+    required String documentId,
+    String? customerId,
+    QsmSession? actor,
+  }) async {
+    await inTransaction(db, (txn) async {
+      await actor?.check('sales.create', executor: txn);
+      final document = await _draftSale(txn, documentId);
+      if ((document['service_table'] as String?)?.isNotEmpty != true) {
+        throw StateError('Cette vente n’est pas une addition de table.');
+      }
+      if (customerId != null) {
+        final customers = await txn.query(
+          'customers',
+          columns: ['id'],
+          where: 'id = ? AND active = 1',
+          whereArgs: [customerId],
+          limit: 1,
+        );
+        if (customers.isEmpty) {
+          throw StateError('Client introuvable ou inactif.');
+        }
+      }
+      await txn.update(
+        'sales_documents',
+        {'customer_id': customerId, 'updated_at': _now()},
+        where: 'id = ?',
+        whereArgs: [documentId],
+      );
+      await actor?.audit(
+        txn,
+        'SERVICE_TABLE_CUSTOMER_CHANGED',
+        'sales_document',
+        documentId,
+        details: {'customer_id': customerId},
+      );
+    });
+  }
+
+  Future<void> mergeOpenTableOrders({
+    required String sourceDocumentId,
+    required String targetDocumentId,
+    QsmSession? actor,
+  }) async {
+    if (sourceDocumentId == targetDocumentId) {
+      throw ArgumentError('Choisis deux additions différentes.');
+    }
+    await inTransaction(db, (txn) async {
+      await actor?.check('sales.create', executor: txn);
+      final source = await _draftSale(txn, sourceDocumentId);
+      final target = await _draftSale(txn, targetDocumentId);
+      if ((source['service_table'] as String?)?.isNotEmpty != true ||
+          (target['service_table'] as String?)?.isNotEmpty != true) {
+        throw StateError('Les deux ventes doivent être des additions ouvertes.');
+      }
+      if (source['location_id'] != target['location_id'] ||
+          source['sale_channel'] != target['sale_channel'] ||
+          source['pricing_tier'] != target['pricing_tier'] ||
+          source['customer_id'] != target['customer_id']) {
+        throw StateError(
+            'Ces additions ont un emplacement, un tarif ou un client différent.');
+      }
+      for (final documentId in [sourceDocumentId, targetDocumentId]) {
+        final reservations = await txn.query(
+          'sale_stock_reservations',
+          columns: ['id'],
+          where: _reservationForSale,
+          whereArgs: [documentId],
+          limit: 1,
+        );
+        if (reservations.isNotEmpty) {
+          throw StateError(
+              'Libère les réservations de stock avant de fusionner les additions.');
+        }
+      }
+      final sourceLines = await _saleLines(txn, sourceDocumentId);
+      final targetSubtotal =
+          amountInMinorUnits(target['subtotal'] as num) +
+              amountInMinorUnits(source['subtotal'] as num);
+      final targetDiscounts =
+          amountInMinorUnits(target['discount_total'] as num) +
+              amountInMinorUnits(source['discount_total'] as num);
+      final targetTaxes =
+          amountInMinorUnits(target['tax_total'] as num) +
+              amountInMinorUnits(source['tax_total'] as num);
+      final targetConsignment = amountInMinorUnits(target['consignment_total'] as num) +
+          amountInMinorUnits(source['consignment_total'] as num);
+      for (final line in sourceLines) {
+        final previousId = line['id'] as String;
+        final copy = Map<String, Object?>.from(line)
+          ..['id'] = _id()
+          ..['document_id'] = targetDocumentId;
+        await txn.insert('sales_document_lines', copy);
+        final consignmentLines = await txn.query('sale_consignment_lines',
+            where: 'sale_line_id = ?', whereArgs: [previousId]);
+        for (final consignment in consignmentLines) {
+          await txn.insert('sale_consignment_lines', {
+            ...consignment,
+            'id': _id(),
+            'sale_line_id': copy['id'],
+            'units_returned': 0,
+          });
+        }
+      }
+      await txn.delete('sales_document_lines',
+          where: 'document_id = ?', whereArgs: [sourceDocumentId]);
+      await txn.delete('sales_documents',
+          where: 'id = ?', whereArgs: [sourceDocumentId]);
+      await txn.update(
+        'sales_documents',
+        {
+          'subtotal': targetSubtotal / 100,
+          'discount_total': targetDiscounts / 100,
+          'tax_total': targetTaxes / 100,
+          'grand_total': (targetSubtotal - targetDiscounts + targetTaxes + targetConsignment) / 100,
+          'consignment_total': targetConsignment / 100,
+          'updated_at': _now(),
+        },
+        where: 'id = ?',
+        whereArgs: [targetDocumentId],
+      );
+      await actor?.audit(
+        txn,
+        'SERVICE_TABLE_ORDERS_MERGED',
+        'sales_document',
+        targetDocumentId,
+        details: {
+          'source_document_id': sourceDocumentId,
+          'source_table': source['service_table'],
+          'target_table': target['service_table'],
+        },
+      );
+    });
+  }
+
   Future<Map<String, Object?>> _draftSale(
       Transaction txn, String documentId) async {
     final docs = await txn.query('sales_documents',
@@ -421,16 +874,29 @@ class SalesRepository {
         'discount_total': quote['discount_total'],
         'tax_total': quote['tax_total'],
         'grand_total': quote['grand_total'],
+        'consignment_total': quote['consignment_total'] ?? 0,
         'notes': quote['notes'],
         'created_at': now,
         'updated_at': now,
       });
       for (final line in sourceLines) {
+        final previousId = line['id'] as String;
+        final nextLineId = _id();
         await txn.insert('sales_document_lines', {
           ...line,
-          'id': _id(),
+          'id': nextLineId,
           'document_id': saleId,
         });
+        final consignments = await txn.query('sale_consignment_lines',
+            where: 'sale_line_id = ?', whereArgs: [previousId]);
+        for (final consignment in consignments) {
+          await txn.insert('sale_consignment_lines', {
+            ...consignment,
+            'id': _id(),
+            'sale_line_id': nextLineId,
+            'units_returned': 0,
+          });
+        }
       }
       await txn.insert('document_relations', {
         'id': _id(),

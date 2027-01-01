@@ -9,6 +9,7 @@ import '../core/format/qsm_money_formatter.dart';
 import '../data/experience_repository.dart';
 import '../data/security_repository.dart';
 import '../data/stock_repository.dart';
+import '../data/stock_traceability.dart';
 import '../features/dashboard/presentation/dashboard_metrics.dart';
 import '../reporting/export/csv_report_exporter.dart';
 import '../reporting/models/report_models.dart';
@@ -24,7 +25,9 @@ typedef _ReportData = (
   List<DatabaseRow>,
   List<DatabaseRow>,
   List<_DailySales>,
-  List<_ProfitRow>
+  List<_ProfitRow>,
+  _ConsignmentSummary,
+  List<DatabaseRow>
 );
 
 typedef _RankedProductRow = ({
@@ -37,6 +40,12 @@ typedef _RankedProductRow = ({
 
 typedef _DailySales = ({DateTime day, int amountMinor});
 typedef _ProfitRow = ({String productName, int marginMinor});
+typedef _ConsignmentSummary = ({
+  int collected,
+  int cashReturned,
+  int creditGranted,
+  int writeoff,
+});
 
 class ReportsScreen extends StatefulWidget {
   const ReportsScreen({super.key, required this.session});
@@ -54,6 +63,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   late DateTime _last = DateUtils.dateOnly(DateTime.now());
   String? _location;
   ActivityProfile? _activityProfile;
+  String _currencyCode = 'XOF';
 
   String _date(DateTime date) => date.toIso8601String().substring(0, 10);
   DateRange get _period => DateRange(
@@ -69,17 +79,37 @@ class _ReportsScreenState extends State<ReportsScreen> {
   Future<_ReportData> _load() async {
     final profile = await _experienceRepo.profile();
     _activityProfile = profile.activity;
+    _currencyCode = await _source.currencyCode();
     return (
       DashboardService(_source).loadDashboard(
           period: _period,
-          currencyCode: SqliteReportingSource.currency,
+          currencyCode: _currencyCode,
           locationId: _location),
       _source.expenses(_period, _location),
       _source.movements(_period, _location),
       StockRepository().locations(),
       _loadDailySales(),
       _loadProfitability(),
+      _loadConsignments(),
+      _loadExpiryAlerts(),
     ).wait;
+  }
+
+  Future<List<DatabaseRow>> _loadExpiryAlerts() async {
+    if (!widget.session.can('stock.read')) return const [];
+    return StockTraceability(widget.session).expiries(locationId: _location);
+  }
+
+  String _expiryStatus(Object? value) {
+    final expiry = DateTime.tryParse(value?.toString() ?? '');
+    if (expiry == null) return 'Date à vérifier';
+    final today = DateTime.now();
+    final days = DateTime(expiry.year, expiry.month, expiry.day)
+        .difference(DateTime(today.year, today.month, today.day))
+        .inDays;
+    if (days < 0) return 'Périmé depuis ${-days} jour(s)';
+    if (days == 0) return 'Expire aujourd’hui';
+    return 'Expire dans $days jour(s)';
   }
 
   Future<List<_DailySales>> _loadDailySales() async {
@@ -91,7 +121,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final start = _date(first), end = _date(exclusive);
     final rows = await widget.session.repository.db.rawQuery('''
       SELECT substr(COALESCE(validated_at, document_date), 1, 10) AS day,
-        COALESCE(SUM(CAST(ROUND(grand_total * 100) AS INTEGER)), 0) AS amount
+        COALESCE(SUM(CAST(ROUND((grand_total - consignment_total) * 100) AS INTEGER)), 0) AS amount
       FROM sales_documents
       WHERE document_type = 'SALE' AND status = 'VALIDATED'
         AND substr(COALESCE(validated_at, document_date), 1, 10) >= ?
@@ -164,6 +194,68 @@ class _ReportsScreenState extends State<ReportsScreen> {
     ];
   }
 
+  Future<_ConsignmentSummary> _loadConsignments() async {
+    if (!widget.session.can('sales.read')) {
+      return (collected: 0, cashReturned: 0, creditGranted: 0, writeoff: 0);
+    }
+    await widget.session.check('sales.read');
+    final db = widget.session.repository.db;
+    final start = _date(_from), end = _date(_last.add(const Duration(days: 1)));
+    final collected = (await db.rawQuery('''
+      SELECT COALESCE(SUM(CAST(ROUND(d.consignment_total * 100) AS INTEGER)),0) AS amount
+      FROM sales_documents d WHERE d.document_type = 'SALE' AND d.status = 'VALIDATED'
+        AND substr(COALESCE(d.validated_at,d.document_date),1,10) >= ?
+        AND substr(COALESCE(d.validated_at,d.document_date),1,10) < ?
+        AND (? IS NULL OR d.location_id = ?)
+    ''', [start, end, _location, _location])).single['amount'] as int;
+    final cashReturned = (await db.rawQuery('''
+      SELECT COALESCE((SELECT SUM(t.amount_minor) FROM cash_transactions t
+        LEFT JOIN sales_documents d ON d.id = t.sale_id
+        WHERE t.transaction_type = 'refund' AND t.reference = 'CONSIGNE'
+          AND date(t.created_at,'localtime') >= ? AND date(t.created_at,'localtime') < ?
+          AND (? IS NULL OR d.location_id = ?)),0)
+        + COALESCE((SELECT SUM(r.amount_minor) FROM sale_consignment_returns r
+          JOIN sale_consignment_lines c ON c.id = r.consignment_line_id
+          JOIN sales_document_lines l ON l.id = c.sale_line_id
+          JOIN sales_documents d ON d.id = l.document_id
+          WHERE r.store_id IS NOT NULL AND r.settlement = 'cash'
+            AND date(r.created_at,'localtime') >= ? AND date(r.created_at,'localtime') < ?
+            AND (? IS NULL OR d.location_id = ?)),0) AS amount
+    ''', [start, end, _location, _location, start, end, _location, _location])).single['amount'] as int;
+    final creditGranted = (await db.rawQuery('''
+      SELECT
+        COALESCE((SELECT SUM(r.amount_minor) FROM sale_consignment_returns r
+          JOIN sale_consignment_lines c ON c.id = r.consignment_line_id
+          JOIN sales_document_lines l ON l.id = c.sale_line_id
+          JOIN sales_documents d ON d.id = l.document_id
+          WHERE r.settlement = 'account' AND r.account_entry_id IS NOT NULL
+            AND date(r.created_at,'localtime') >= ? AND date(r.created_at,'localtime') < ?
+            AND (? IS NULL OR d.location_id = ?)),0)
+        + COALESCE((SELECT SUM(-e.signed_minor) FROM qsm_store_customer_entries e
+          JOIN sales_documents d ON d.id = e.sale_id
+          WHERE e.description = 'Consigne rendue · crédit'
+            AND date(e.recorded_at,'localtime') >= ? AND date(e.recorded_at,'localtime') < ?
+            AND (? IS NULL OR d.location_id = ?)),0) AS amount
+    ''', [start, end, _location, _location, start, end, _location, _location])).single['amount'] as int;
+    final writeoff = (await db.rawQuery('''
+      SELECT
+        COALESCE((SELECT SUM(r.amount_minor) FROM sale_consignment_returns r
+          JOIN sale_consignment_lines c ON c.id = r.consignment_line_id
+          JOIN sales_document_lines l ON l.id = c.sale_line_id
+          JOIN sales_documents d ON d.id = l.document_id
+          WHERE r.settlement = 'writeoff'
+            AND date(r.created_at,'localtime') >= ? AND date(r.created_at,'localtime') < ?
+            AND (? IS NULL OR d.location_id = ?)),0)
+        + COALESCE((SELECT SUM(-e.signed_minor) FROM qsm_store_customer_entries e
+          JOIN sales_documents d ON d.id = e.sale_id
+          WHERE e.description = 'Consigne déduite · impayé'
+            AND date(e.recorded_at,'localtime') >= ? AND date(e.recorded_at,'localtime') < ?
+            AND (? IS NULL OR d.location_id = ?)),0) AS amount
+    ''', [start, end, _location, _location, start, end, _location, _location])).single['amount'] as int;
+    return (collected: collected, cashReturned: cashReturned,
+        creditGranted: creditGranted, writeoff: writeoff);
+  }
+
   @override
   Widget build(BuildContext context) => WorkflowPage<_ReportData>(
         title: 'Tableau de bord et rapports',
@@ -175,7 +267,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
             movements,
             locations,
             dailySales,
-            profitRows
+            profitRows,
+            consignments,
+            expiryAlerts
           ) = data;
           final sales = report.sales;
           final previous = report.previousSales;
@@ -216,6 +310,20 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 salesVariationPercent: variation,
               ),
             ),
+            if (consignments.collected > 0 || consignments.cashReturned > 0 ||
+                consignments.creditGranted > 0 || consignments.writeoff > 0) ...[
+              const SizedBox(height: 12),
+              Card(child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Suivi des consignes', style: Theme.of(context).textTheme.titleMedium),
+                  ListTile(contentPadding: EdgeInsets.zero, title: const Text('Consignes facturées'), trailing: Text(QsmMoneyFormatter.formatMinor(consignments.collected, currencyCode: _currencyCode))),
+                  ListTile(contentPadding: EdgeInsets.zero, title: const Text('Remboursées en argent'), trailing: Text(QsmMoneyFormatter.formatMinor(consignments.cashReturned, currencyCode: _currencyCode))),
+                  ListTile(contentPadding: EdgeInsets.zero, title: const Text('Crédits clients créés'), trailing: Text(QsmMoneyFormatter.formatMinor(consignments.creditGranted, currencyCode: _currencyCode))),
+                  ListTile(contentPadding: EdgeInsets.zero, title: const Text('Consignes déduites des impayés'), trailing: Text(QsmMoneyFormatter.formatMinor(consignments.writeoff, currencyCode: _currencyCode))),
+                ]),
+              )),
+            ],
             if (dailySales.isNotEmpty) ...[
               const SizedBox(height: 20),
               _SevenDaySalesChart(rows: dailySales),
@@ -250,7 +358,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                       name: row.productName,
                       detail: 'Marge calculée sur le coût enregistré',
                       amountMinor: row.marginMinor,
-                      currencyCode: SqliteReportingSource.currency,
+                      currencyCode: _currencyCode,
                       imageBytes: null,
                     ),
                 ],
@@ -303,6 +411,20 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     ],
                   ),
                 ),
+              ),
+            const Divider(),
+            Text('Lots périmés ou proches de la date',
+                style: Theme.of(context).textTheme.titleMedium),
+            if (expiryAlerts.isEmpty)
+              const ListTile(title: Text('Aucun lot à surveiller.')),
+            for (final row in expiryAlerts)
+              ListTile(
+                leading: const Icon(Icons.event_busy_outlined),
+                title: Text('${row['lot_number']} · ${row['product_name']}'),
+                subtitle: Text(
+                    '${row['location_name']} · ${row['expiry_date']} · ${_expiryStatus(row['expiry_date'])}'),
+                trailing: Text(
+                    '${quantityText(row['quantity'] as num)} ${row['unit']}'),
               ),
             if (movements.isNotEmpty) ...[
               const Divider(),
@@ -456,7 +578,7 @@ class _SevenDaySalesChart extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(horizontal: 4),
                         child: Tooltip(
                           message:
-                              '${MaterialLocalizations.of(context).formatFullDate(row.day)} · ${QsmMoneyFormatter.formatMinor(row.amountMinor, currencyCode: SqliteReportingSource.currency)}',
+                              '${MaterialLocalizations.of(context).formatFullDate(row.day)} · ${QsmMoneyFormatter.formatMinor(row.amountMinor, currencyCode: _currencyCode)}',
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.end,
                             children: [

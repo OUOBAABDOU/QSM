@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
+import '../data/currency_settings.dart';
 import '../data/purchase_repository.dart';
 import '../models/product_unit.dart';
 import '../models/purchase_line_input.dart';
@@ -110,6 +111,15 @@ class _PurchaseOrderFormState extends State<PurchaseOrderForm> {
   late String _supplier = widget.suppliers.first['id'] as String;
   String? _notes;
   String? _destination;
+  String _currencyCode = 'XOF';
+
+  @override
+  void initState() {
+    super.initState();
+    configuredCurrencyCode(widget.repository.db).then((code) {
+      if (mounted) setState(() => _currencyCode = code);
+    });
+  }
 
   _OrderLineDraft _newLine() => _OrderLineDraft(
         widget.products.length == 1
@@ -251,7 +261,7 @@ class _PurchaseOrderFormState extends State<PurchaseOrderForm> {
               child: TextFormField(
                 initialValue: '0',
                 decoration: InputDecoration(
-                  labelText: 'Coût unitaire',
+                  labelText: 'Coût unitaire ($_currencyCode)',
                   helperText:
                       line.unit == null ? null : 'Pour 1 ${line.unit!.name}',
                   helperMaxLines: 2,

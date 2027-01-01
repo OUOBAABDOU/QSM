@@ -50,6 +50,10 @@ List<String> suggestedUnits(ActivityProfile activity) => switch (activity) {
       ActivityProfile.clothing => ['pièce', 'paquet'],
       ActivityProfile.food => ['pièce', 'kg', 'litre'],
       ActivityProfile.maquis => [
+          'portion',
+          'assiette',
+          'brochette',
+          'plat',
           'bouteille',
           'canette',
           'casier',

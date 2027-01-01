@@ -1,8 +1,12 @@
 import 'dart:typed_data';
+import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'session_scope.dart';
+import '../data/app_database.dart';
+import '../data/currency_settings.dart';
 import '../data/product_repository.dart';
 import '../data/activity_configuration_repository.dart';
 import '../models/product.dart';
@@ -40,6 +44,7 @@ class _ProductFormState extends State<ProductForm> {
   bool _saving = false;
   Uint8List? _imageBytes;
   bool _removeImage = false;
+  String _currencyCode = 'XOF';
   List<ProductField> _customFields = const [];
   List<String> _configuredUnits = productUnits;
   final Map<String, TextEditingController> _customControllers = {};
@@ -61,7 +66,17 @@ class _ProductFormState extends State<ProductForm> {
     _categoryId = p?.categoryId;
     _unit = p?.unit ?? 'pièce';
     _imageBytes = p?.imageBytes;
+    _loadCurrency();
     _loadCustomSettings();
+  }
+
+  Future<void> _loadCurrency() async {
+    try {
+      final code = await configuredCurrencyCode(AppDatabase.instance.db);
+      if (mounted) setState(() => _currencyCode = code);
+    } catch (_) {
+      // Keep the standard currency if local settings are unavailable.
+    }
   }
 
   Future<void> _loadCustomSettings() async {
@@ -137,21 +152,42 @@ class _ProductFormState extends State<ProductForm> {
       if (!isPng && !isJpeg) {
         throw const FormatException('Choisis une photo PNG ou JPEG.');
       }
-      if (bytes.length > 2 * 1024 * 1024) {
-        throw const FormatException('La photo doit faire 2 Mo maximum.');
-      }
-      if (mounted) {
-        setState(() {
-          _imageBytes = bytes;
-          _removeImage = false;
-        });
-      }
+      _setImage(bytes);
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Photo non ajoutée : $error')));
       }
     }
+  }
+
+  Future<void> _captureImage() async {
+    try {
+      final image = await ImagePicker().pickImage(
+        source: ImageSource.camera,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 82,
+      );
+      if (image == null) return;
+      _setImage(await image.readAsBytes());
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Photo non capturée : $error')));
+      }
+    }
+  }
+
+  void _setImage(Uint8List bytes) {
+    if (bytes.length > 2 * 1024 * 1024) {
+      throw const FormatException('La photo doit faire 2 Mo maximum.');
+    }
+    if (!mounted) return;
+    setState(() {
+      _imageBytes = bytes;
+      _removeImage = false;
+    });
   }
 
   Future<void> _save() async {
@@ -260,6 +296,12 @@ class _ProductFormState extends State<ProductForm> {
                           ),
                         const SizedBox(height: 8),
                         Wrap(spacing: 8, children: [
+                          if (Platform.isAndroid)
+                            OutlinedButton.icon(
+                              onPressed: _saving ? null : _captureImage,
+                              icon: const Icon(Icons.photo_camera_outlined),
+                              label: const Text('Prendre une photo'),
+                            ),
                           OutlinedButton.icon(
                             onPressed: _saving ? null : _chooseImage,
                             icon: const Icon(Icons.add_photo_alternate_outlined),
@@ -354,7 +396,7 @@ class _ProductFormState extends State<ProductForm> {
                           keyboardType: const TextInputType.numberWithOptions(
                               decimal: true),
                           decoration:
-                              const InputDecoration(labelText: 'Prix d’achat'),
+                              InputDecoration(labelText: 'Prix d’achat ($_currencyCode)'),
                           validator: _validNumber)),
                   const SizedBox(width: 12),
                   Expanded(
@@ -363,15 +405,15 @@ class _ProductFormState extends State<ProductForm> {
                           keyboardType: const TextInputType.numberWithOptions(
                               decimal: true),
                           decoration: const InputDecoration(
-                              labelText: 'Prix de vente',
+                              labelText: 'Prix de vente ($_currencyCode)',
                               helperText: 'Tarif détail'),
                           validator: _validNumber))
                 ]),
                 if (!widget.simplified) ...[
                   const SizedBox(height: 12),
-                  _optionalPrice('Prix de gros', _wholesale),
+                  _optionalPrice('Prix de gros ($_currencyCode)', _wholesale),
                   const SizedBox(height: 12),
-                  _optionalPrice('Prix professionnel', _professional),
+                  _optionalPrice('Prix professionnel ($_currencyCode)', _professional),
                 ],
                 const SizedBox(height: 12),
                 TextFormField(

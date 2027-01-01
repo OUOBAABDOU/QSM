@@ -26,7 +26,7 @@ String activityLabel(ActivityProfile profile) => switch (profile) {
       ActivityProfile.clothing => 'Habillement',
       ActivityProfile.food => 'Alimentation',
       ActivityProfile.services => 'Services',
-      ActivityProfile.maquis => 'Maquis – boissons',
+      ActivityProfile.maquis => 'Maquis – boissons et restauration',
     };
 
 List<String> suggestedCategories(ActivityProfile profile) => switch (profile) {
@@ -41,6 +41,10 @@ List<String> suggestedCategories(ActivityProfile profile) => switch (profile) {
       ActivityProfile.food => ['Alimentation', 'Boissons', 'Ingrédients'],
       ActivityProfile.services => ['Prestations', 'Consommables'],
       ActivityProfile.maquis => [
+          'Plats préparés',
+          'Grillades',
+          'Accompagnements',
+          'Petite restauration',
           'Boissons gazeuses',
           'Eaux',
           'Jus et boissons énergisantes',

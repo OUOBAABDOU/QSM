@@ -191,7 +191,7 @@ void main() {
             'Une configuration ancienne ne doit pas écraser la version validée.');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
-  test('Le profil maquis propose les catégories et unités de boissons',
+  test('Le profil maquis propose les catégories et unités du maquis',
       () async {
     final experience = ExperienceRepository(owner);
     await experience.initialize(
@@ -201,10 +201,14 @@ void main() {
     );
 
     expect((await experience.profile()).activity, ActivityProfile.maquis);
-    expect(activityLabel(ActivityProfile.maquis), 'Maquis – boissons');
+    expect(activityLabel(ActivityProfile.maquis), 'Maquis – boissons et restauration');
     expect(
         suggestedCategories(ActivityProfile.maquis),
         containsAll([
+          'Plats préparés',
+          'Grillades',
+          'Accompagnements',
+          'Petite restauration',
           'Boissons gazeuses',
           'Eaux',
           'Jus et boissons énergisantes',
@@ -215,6 +219,10 @@ void main() {
     expect(
         suggestedUnits(ActivityProfile.maquis),
         containsAll([
+          'portion',
+          'assiette',
+          'brochette',
+          'plat',
           'bouteille',
           'canette',
           'casier',

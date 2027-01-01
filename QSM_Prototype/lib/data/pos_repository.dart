@@ -41,6 +41,25 @@ class PosRepository {
     ''');
   }
 
+  Future<int> availableConsignmentCredit(String? customerId) async {
+    if (customerId == null) return 0;
+    final scope = await MobileStoreScope.of(_db);
+    if (scope != MobileStoreScope.standalone) {
+      final entries = await _db.rawQuery('''
+        SELECT COALESCE(SUM(signed_minor),0) AS balance
+        FROM qsm_store_customer_entries WHERE customer_id = ?
+          AND (description LIKE 'Consigne rendue%' OR description LIKE 'Crédit consigne utilisé%')
+      ''', [customerId]);
+      return (-(entries.single['balance'] as num).toInt()).clamp(0, 9007199254740991).toInt();
+    }
+    final row = (await _db.rawQuery('''
+      SELECT COALESCE(SUM(CASE entry_type
+        WHEN 'credit' THEN amount_minor WHEN 'apply' THEN -amount_minor ELSE 0 END),0) AS balance
+      FROM consignment_account_entries WHERE customer_id = ?
+    ''', [customerId])).single;
+    return (row['balance'] as num).toInt().clamp(0, 9007199254740991).toInt();
+  }
+
   Future<Map<String, Object?>> _register(
       DatabaseExecutor db, String cashSession, String location) async {
     final rows = await db.rawQuery('''
@@ -95,9 +114,61 @@ class PosRepository {
         if (rows.isEmpty)
           throw StateError('Vente en brouillon introuvable ou déjà traitée.');
         final doc = rows.single;
+        Map<String, Object?>? sharedConsignmentApplication;
         final register =
             await _register(txn, cashSession, doc['location_id'] as String);
         final total = amountInMinorUnits(doc['grand_total'] as num);
+        final customerId = doc['customer_id'] as String?;
+        if (customerId != null && await MobileStoreScope.of(txn) == MobileStoreScope.standalone) {
+          final balance = (await txn.rawQuery('''
+            SELECT COALESCE(SUM(CASE entry_type
+              WHEN 'credit' THEN amount_minor WHEN 'apply' THEN -amount_minor ELSE 0 END),0) AS balance
+            FROM consignment_account_entries WHERE customer_id = ?
+          ''', [customerId])).single['balance'] as int;
+          final applied = min((total - paid).clamp(0, total), balance.clamp(0, total)).toInt();
+          if (applied > 0) {
+            await txn.insert('consignment_account_entries', {
+              'id': const Uuid().v4(), 'customer_id': customerId,
+              'entry_type': 'apply', 'amount_minor': applied, 'sale_id': sale,
+              'created_by': session.userId, 'created_at': utcNow(),
+            });
+            await txn.insert('consignment_account_entries', {
+              'id': const Uuid().v4(), 'customer_id': customerId,
+              'entry_type': 'redeem', 'amount_minor': applied, 'sale_id': sale,
+              'created_by': session.userId, 'created_at': utcNow(),
+            });
+            paid += applied;
+          }
+        }
+        if (customerId != null &&
+            await MobileStoreScope.of(txn) != MobileStoreScope.standalone) {
+          final balance = (await txn.rawQuery('''
+            SELECT COALESCE(SUM(signed_minor),0) AS balance
+            FROM qsm_store_customer_entries WHERE customer_id = ?
+              AND (description LIKE 'Consigne rendue%' OR description LIKE 'Crédit consigne utilisé%')
+          ''', [customerId])).single['balance'] as int;
+          final applied = min((total - paid).clamp(0, total), (-balance).clamp(0, total)).toInt();
+          if (applied > 0) {
+            final entryId = const Uuid().v4();
+            final paymentEntryId = const Uuid().v4();
+            final entry = <String, Object?>{
+              'id': entryId, 'customer_id': customerId,
+              'description': 'Crédit consigne utilisé',
+              'signed_minor': applied, 'recorded_at': utcNow(),
+              'sale_id': sale,
+              'payment_entry_id': paymentEntryId,
+            };
+            await txn.insert('qsm_store_customer_entries', entry);
+            await txn.insert('qsm_store_customer_entries', {
+              'id': paymentEntryId, 'customer_id': customerId,
+              'description': 'Paiement par crédit consigne',
+              'signed_minor': -applied, 'recorded_at': utcNow(),
+              'sale_id': sale,
+            });
+            sharedConsignmentApplication = entry;
+            paid += applied;
+          }
+        }
         if (paid > total)
           throw StateError(
               'Les règlements appliqués dépassent le total de la vente.');
@@ -129,6 +200,7 @@ class PosRepository {
               register: register['cash_register_id'] as String,
               scope: scope,
               dueOn: due,
+              consignmentCreditApplication: sharedConsignmentApplication,
               tenders: [
                 for (final tender in tenders)
                   {
@@ -188,7 +260,8 @@ class PosRepository {
               partOfPosSale: true);
         }
         await StoreOperationQueue.recordSale(txn, sale, session.userId,
-            registerId: register['cash_register_id'] as String);
+            registerId: register['cash_register_id'] as String,
+            consignmentCreditApplication: sharedConsignmentApplication);
         await session.audit(txn, 'POS_SALE_POSTED', 'sale', sale, details: {
           'cash_session': cashSession,
           'paid': paid,
@@ -209,6 +282,211 @@ class PosRepository {
       JOIN products p ON p.id = sl.product_id WHERE sl.document_id = ? ORDER BY r.created_at DESC
     ''', [sale]);
   }
+
+  Future<List<Map<String, Object?>>> consignments(String sale) async {
+    await session.check('sales.read');
+    return _db.rawQuery('''
+      SELECT c.*, p.name AS product_name, l.product_id
+      FROM sale_consignment_lines c
+      JOIN sales_document_lines l ON l.id = c.sale_line_id
+      JOIN products p ON p.id = l.product_id
+      WHERE l.document_id = ? ORDER BY p.name, c.unit_name
+    ''', [sale]);
+  }
+
+  Future<List<Map<String, Object?>>> consignmentReturns(String sale) async {
+    await session.check('sales.read');
+    return _db.rawQuery('''
+      SELECT r.*, c.unit_name, p.name AS product_name
+      FROM sale_consignment_returns r
+      JOIN sale_consignment_lines c ON c.id = r.consignment_line_id
+      JOIN sales_document_lines l ON l.id = c.sale_line_id
+      JOIN products p ON p.id = l.product_id
+      WHERE l.document_id = ? ORDER BY r.created_at DESC
+    ''', [sale]);
+  }
+
+  Future<int> returnConsignment({
+    required String consignmentLineId,
+    required double quantity,
+    required String method,
+    bool applyToCustomerAccount = false,
+    required String reason,
+    String? cashSession,
+    required String key,
+  }) => _db.transaction((txn) async {
+        await session.check('sales.return', executor: txn);
+        final scope = await MobileStoreScope.of(txn);
+        return once(txn, 'pos.consignment_return', key,
+            [consignmentLineId, quantity, method, applyToCustomerAccount, reason, cashSession],
+            session.userId, () async {
+          if (!quantity.isFinite || quantity <= 0 || reason.trim().isEmpty || reason.trim().length > 500 || (!applyToCustomerAccount && !paymentMethods.containsKey(method))) {
+            throw ArgumentError('Quantité, motif et moyen de remboursement obligatoires.');
+          }
+          final rows = await txn.rawQuery('''
+            SELECT c.*, l.document_id, d.location_id, d.customer_id, d.status
+            FROM sale_consignment_lines c
+            JOIN sales_document_lines l ON l.id = c.sale_line_id
+            JOIN sales_documents d ON d.id = l.document_id
+            WHERE c.id = ? AND d.document_type = 'SALE'
+          ''', [consignmentLineId]);
+          if (rows.isEmpty || rows.single['status'] != 'VALIDATED') throw StateError('Consigne de vente introuvable ou vente non validée.');
+          final row = rows.single;
+          final sold = (row['units_sold'] as num).toDouble();
+          final returned = (row['units_returned'] as num).toDouble();
+          if (quantity - (sold - returned) > (sold - returned) * 1e-12) throw StateError('Le nombre de contenants rendus dépasse le nombre vendu.');
+          final nextReturned = returned + quantity;
+          final total = row['amount_minor'] as int;
+          final amount = (total * nextReturned / sold).round() - (total * returned / sold).round();
+          if (amount <= 0) throw StateError('Le remboursement calculé est nul.');
+          final saleId = row['document_id'] as String;
+          final paid = (await txn.rawQuery('''
+            SELECT COALESCE(SUM(CASE transaction_type WHEN 'payment' THEN amount_minor WHEN 'refund' THEN -amount_minor ELSE 0 END),0) AS amount
+            FROM cash_transactions WHERE sale_id = ?
+          ''', [saleId])).single['amount'] as int;
+          final appliedAccountCredit = scope == MobileStoreScope.standalone
+              ? (await txn.rawQuery('''
+                  SELECT COALESCE(SUM(amount_minor),0) AS amount
+                  FROM consignment_account_entries
+                  WHERE sale_id = ? AND entry_type = 'apply'
+                ''', [saleId])).single['amount'] as int
+              : (await txn.rawQuery('''
+                  SELECT COALESCE(SUM(signed_minor),0) AS amount
+                  FROM qsm_store_customer_entries
+                  WHERE sale_id = ? AND description = 'Crédit consigne utilisé'
+                ''', [saleId])).single['amount'] as int;
+          final document = (await txn.query('sales_documents', columns: ['grand_total', 'consignment_total'], where: 'id = ?', whereArgs: [saleId])).single;
+          final productCredit = (await txn.rawQuery('''
+            SELECT COALESCE(SUM(r.credit_minor),0) AS amount FROM sale_returns r
+            JOIN sales_document_lines l ON l.id = r.sale_line_id WHERE l.document_id = ?
+          ''', [saleId])).single['amount'] as int;
+          final accountCredits = (await txn.rawQuery('''
+            SELECT
+              COALESCE((SELECT SUM(CASE entry_type WHEN 'credit' THEN amount_minor
+                WHEN 'writeoff' THEN amount_minor ELSE 0 END)
+                FROM consignment_account_entries WHERE sale_id = ?),0)
+              + COALESCE((SELECT SUM(r.amount_minor) FROM sale_consignment_returns r
+                JOIN sale_consignment_lines c ON c.id = r.consignment_line_id
+                JOIN sales_document_lines l ON l.id = c.sale_line_id
+                WHERE l.document_id = ? AND r.settlement IN ('account','writeoff')
+                  AND r.account_entry_id IS NULL),0) AS amount
+          ''', [saleId, saleId])).single['amount'] as int;
+          final productDue = amountInMinorUnits(document['grand_total'] as num) -
+              amountInMinorUnits(document['consignment_total'] as num) - productCredit;
+          final depositPaid = (paid + appliedAccountCredit - productDue - accountCredits).clamp(0,
+              amountInMinorUnits(document['consignment_total'] as num));
+          if (!applyToCustomerAccount && depositPaid < amount) throw StateError('La consigne n’a pas été encaissée intégralement; rembourse uniquement la part déjà réglée.');
+          if (applyToCustomerAccount) {
+            final customerId = row['customer_id'] as String?;
+            if (customerId == null) throw StateError('Associe un client à la vente pour porter cette consigne à son compte.');
+            final paidPart = depositPaid.clamp(0, amount).toInt();
+            final unpaidPart = amount - paidPart;
+            if (scope == MobileStoreScope.standalone && paidPart > 0) {
+              final entryId = const Uuid().v4();
+              await txn.insert('consignment_account_entries', {
+                'id': entryId, 'customer_id': customerId,
+                'entry_type': 'credit', 'amount_minor': paidPart,
+                'sale_id': saleId, 'consignment_line_id': consignmentLineId,
+                'created_by': session.userId, 'created_at': utcNow(),
+              });
+              await txn.insert('sale_consignment_returns', {
+                'id': const Uuid().v4(), 'consignment_line_id': consignmentLineId,
+                'quantity': quantity * paidPart / amount, 'amount_minor': paidPart,
+                'settlement': 'account', 'account_entry_id': entryId,
+                'credit_minor': paidPart, 'writeoff_minor': 0,
+                'reason': reason.trim(),
+                'created_by': session.userId, 'created_at': utcNow(),
+              });
+            }
+            if (scope == MobileStoreScope.standalone && unpaidPart > 0) {
+              final entryId = const Uuid().v4();
+              await txn.insert('consignment_account_entries', {
+                'id': entryId, 'customer_id': customerId,
+                'entry_type': 'writeoff', 'amount_minor': unpaidPart,
+                'sale_id': saleId, 'consignment_line_id': consignmentLineId,
+                'created_by': session.userId, 'created_at': utcNow(),
+              });
+              await txn.insert('sale_consignment_returns', {
+                'id': const Uuid().v4(), 'consignment_line_id': consignmentLineId,
+                'quantity': quantity * unpaidPart / amount, 'amount_minor': unpaidPart,
+                'settlement': 'writeoff', 'account_entry_id': entryId,
+                'credit_minor': 0, 'writeoff_minor': unpaidPart,
+                'reason': reason.trim(),
+                'created_by': session.userId, 'created_at': utcNow(),
+              });
+            }
+            if (scope != MobileStoreScope.standalone) {
+              final operationId = const Uuid().v4();
+              final creditEntryId = paidPart > 0 ? const Uuid().v4() : null;
+              final writeoffEntryId = unpaidPart > 0 ? const Uuid().v4() : null;
+              if (creditEntryId != null) await txn.insert('qsm_store_customer_entries', {
+                'id': creditEntryId, 'customer_id': customerId,
+                'description': 'Consigne rendue · crédit',
+                'signed_minor': -paidPart, 'recorded_at': utcNow(),
+                'sale_id': saleId,
+              });
+              if (writeoffEntryId != null) await txn.insert('qsm_store_customer_entries', {
+                'id': writeoffEntryId, 'customer_id': customerId,
+                'description': 'Consigne déduite · impayé',
+                'signed_minor': -unpaidPart, 'recorded_at': utcNow(),
+                'sale_id': saleId,
+              });
+              await txn.insert('sale_consignment_returns', {
+                'id': operationId, 'consignment_line_id': consignmentLineId,
+                'quantity': quantity, 'amount_minor': amount,
+                'settlement': 'account', 'reason': reason.trim(),
+                'credit_minor': paidPart, 'writeoff_minor': unpaidPart,
+                'operation_id': scope == MobileStoreScope.guest ? operationId : null,
+                'created_by': session.userId, 'created_at': utcNow(),
+              });
+              if (scope == MobileStoreScope.guest) {
+                await StoreOperationQueue.recordConsignmentReturn(txn,
+                  operationId: operationId, consignmentLineId: consignmentLineId,
+                  saleId: saleId, quantity: quantity, amountMinor: amount,
+                  settlement: 'account', creditMinor: paidPart,
+                  writeoffMinor: unpaidPart, creditEntryId: creditEntryId,
+                  writeoffEntryId: writeoffEntryId, reason: reason.trim(),
+                  reference: 'CONSIGNE $saleId', actorId: session.userId);
+              }
+            }
+          } else {
+            await session.check('cash.manage', executor: txn);
+            if (cashSession == null) throw StateError('Ouvre une caisse pour rembourser la consigne.');
+            final register = await _register(txn, cashSession!, row['location_id'] as String);
+            if (method == 'cash' && amount > await CashRepository(txn).expectedCashBalance(cashSession!)) throw StateError('Espèces insuffisantes pour le remboursement.');
+            final refundId = const Uuid().v4();
+            await txn.insert('cash_transactions', {
+              'id': refundId, 'session_id': cashSession,
+              'cash_register_id': register['cash_register_id'], 'sale_id': saleId,
+              'customer_id': row['customer_id'], 'transaction_type': 'refund',
+              'payment_method': method, 'amount_minor': amount,
+              'reference': 'CONSIGNE', 'note': reason.trim(),
+              'created_by': session.userId, 'created_at': utcNow(),
+            });
+            final operationId = const Uuid().v4();
+            await txn.insert('sale_consignment_returns', {
+              'id': operationId, 'consignment_line_id': consignmentLineId,
+              'quantity': quantity, 'amount_minor': amount, 'settlement': 'cash',
+              'reason': reason.trim(),
+              'cash_transaction_id': refundId,
+              'operation_id': scope == MobileStoreScope.standalone ? null : operationId,
+              'created_by': session.userId, 'created_at': utcNow(),
+            });
+            if (scope != MobileStoreScope.standalone) {
+              await StoreOperationQueue.recordConsignmentReturn(txn,
+                operationId: operationId, consignmentLineId: consignmentLineId,
+                saleId: saleId, quantity: quantity, amountMinor: amount,
+                settlement: 'cash', paymentMethod: method, reason: reason.trim(),
+                reference: 'CONSIGNE $saleId',
+                actorId: session.userId);
+            }
+          }
+          await txn.update('sale_consignment_lines', {'units_returned': nextReturned}, where: 'id = ?', whereArgs: [consignmentLineId]);
+          await session.audit(txn, 'CONSIGNMENT_REFUNDED', 'sale_consignment_line', consignmentLineId,
+              details: {'quantity': quantity, 'amount_minor': amount, 'method': applyToCustomerAccount ? 'customer_account' : method});
+          return amount;
+        });
+      });
 
   Future<List<Map<String, Object?>>> portions(String line) async {
     await session.check('sales.return');
@@ -275,7 +553,7 @@ class PosRepository {
                 'Quantité, état et motif du retour obligatoires.');
           }
           final lines = await txn.rawQuery('''
-        SELECT sl.*, d.location_id, d.customer_id, d.grand_total
+        SELECT sl.*, d.location_id, d.customer_id, d.grand_total, d.consignment_total
         FROM sales_document_lines sl JOIN sales_documents d ON d.id = sl.document_id
         WHERE sl.id = ? AND d.status = 'VALIDATED' AND d.document_type = 'SALE'
       ''', [lineId]);
@@ -314,6 +592,7 @@ class PosRepository {
       ''', [sale])).single['paid'] as int;
           final dueAfterCredit =
               amountInMinorUnits(line['grand_total'] as num) -
+                  amountInMinorUnits(line['consignment_total'] as num? ?? 0) -
                   (sums['sale_credit'] as int) -
                   credit;
           final refund = (paid - dueAfterCredit).clamp(0, credit);

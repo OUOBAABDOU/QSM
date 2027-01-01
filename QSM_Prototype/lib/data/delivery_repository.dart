@@ -21,6 +21,9 @@ class DeliveryRepository {
   Future<List<Map<String, Object?>>> partners() =>
       db.query('delivery_partners', where: 'active = 1', orderBy: 'name');
 
+  Future<List<Map<String, Object?>>> allPartners() =>
+      db.query('delivery_partners', orderBy: 'active DESC, name COLLATE NOCASE');
+
   Future<List<Map<String, Object?>>> availableLines(String saleId) async =>
       (await _availableLines(db, saleId))
           .where((line) => (line['remaining'] as num) > 0)
@@ -85,6 +88,46 @@ class DeliveryRepository {
       'updated_at': now,
     });
     return id;
+  }
+
+  Future<void> updatePartner({
+    required String id,
+    required String type,
+    required String name,
+    String? phone,
+    String? vehicleInfo,
+    String? companyName,
+    String? notes,
+  }) async {
+    if (!['INTERNAL_DRIVER', 'EXTERNAL_CARRIER'].contains(type) ||
+        name.trim().isEmpty) {
+      throw ArgumentError('Type et nom du prestataire sont obligatoires.');
+    }
+    final updated = await db.update(
+      'delivery_partners',
+      {
+        'partner_type': type,
+        'name': name.trim(),
+        'phone': phone,
+        'vehicle_info': vehicleInfo,
+        'company_name': companyName,
+        'notes': notes,
+        'updated_at': _now(),
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    if (updated == 0) throw StateError('Prestataire introuvable.');
+  }
+
+  Future<void> setPartnerActive(String id, bool active) async {
+    final updated = await db.update(
+      'delivery_partners',
+      {'active': active ? 1 : 0, 'updated_at': _now()},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    if (updated == 0) throw StateError('Prestataire introuvable.');
   }
 
   Future<String> createDelivery({

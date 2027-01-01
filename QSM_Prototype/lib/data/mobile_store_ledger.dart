@@ -260,6 +260,8 @@ class MobileStoreLedger {
       if (operation['kind'] == 'PAYMENT') {
         operation['reference'] = 'Encaissement';
       }
+      operation.remove('consignment_return');
+      operation.remove('consignment_credit_application');
     }
     return {
       'position': row['position'],
@@ -283,7 +285,7 @@ class MobileStoreLedger {
     if (!purchase &&
         !customer &&
         !creditPayment &&
-        !{'RECEIPT', 'SALE', 'PAYMENT', 'TRANSFER', 'ADJUSTMENT', 'DELIVERY'}
+        !{'RECEIPT', 'SALE', 'PAYMENT', 'TRANSFER', 'ADJUSTMENT', 'DELIVERY', 'CONSIGNMENT'}
             .contains(kind)) {
       throw invalidMobileRequest;
     }
@@ -292,7 +294,7 @@ class MobileStoreLedger {
         : actor.role != 'OWNER' &&
             actor.role != needed &&
             !(actor.role == 'MANAGER' &&
-                (customer || creditPayment || creditSale))) {
+                (customer || creditPayment || creditSale || kind == 'CONSIGNMENT'))) {
       throw const MobileStoreError(403, 'STORE_OPERATION_DENIED',
           'Le compte associé ne peut pas partager cette opération.');
     }
@@ -344,8 +346,13 @@ class MobileStoreLedger {
                 total != null ||
                 saleId != null ||
                 raw['delivery'] == null) ||
+        kind == 'CONSIGNMENT' &&
+            (stock.isNotEmpty || payments.isNotEmpty || total != null ||
+                raw['consignment_return'] == null) ||
         kind != 'SALE' && raw['document'] != null ||
         kind != 'DELIVERY' && raw['delivery'] != null ||
+        kind != 'CONSIGNMENT' && raw['consignment_return'] != null ||
+        kind != 'SALE' && raw['consignment_credit_application'] != null ||
         kind == 'SALE' &&
             (stock.isEmpty ||
                 total is! int ||
@@ -357,6 +364,43 @@ class MobileStoreLedger {
         creditPayment && saleId != null ||
         kind != 'SALE' && raw['offline_sale'] != null) {
       throw invalidMobileRequest;
+    }
+
+    MobileRow? consignmentApplication;
+    if (raw['consignment_credit_application'] != null) {
+      consignmentApplication = mobileObject(raw['consignment_credit_application']);
+      final amount = consignmentApplication['amount_minor'];
+      final document = mobileObject(raw['document']);
+      if (amount is! int || amount <= 0 || amount > maxMobileMinor ||
+          mobileText(consignmentApplication, 'id', 64).isEmpty ||
+          document['customer_id'] != mobileText(consignmentApplication, 'customer_id', 100)) {
+        throw invalidMobileRequest;
+      }
+    }
+
+    if (kind == 'CONSIGNMENT') {
+      final returned = mobileObject(raw['consignment_return']);
+      final quantity = returned['quantity'];
+      final amount = returned['amount_minor'];
+      final settlement = mobileText(returned, 'settlement', 16);
+      final creditMinor = returned['credit_minor'] ?? 0;
+      final writeoffMinor = returned['writeoff_minor'] ?? 0;
+      if (mobileText(returned, 'consignment_line_id', 64).isEmpty ||
+          mobileText(returned, 'sale_id', 64).isEmpty ||
+          saleId != mobileText(returned, 'sale_id', 64) ||
+          quantity is! num || !quantity.isFinite || quantity <= 0 ||
+          amount is! int || amount <= 0 || amount > maxMobileMinor ||
+          !{'cash', 'account'}.contains(settlement) ||
+          settlement == 'cash' && !paymentMethods.containsKey(mobileText(returned, 'payment_method', 32)) ||
+          settlement == 'account' &&
+              (creditMinor is! int || writeoffMinor is! int ||
+                  creditMinor < 0 || writeoffMinor < 0 ||
+                  creditMinor + writeoffMinor != amount ||
+                  creditMinor > 0 && returned['credit_entry_id'] is! String ||
+                  writeoffMinor > 0 && returned['writeoff_entry_id'] is! String) ||
+          mobileText(returned, 'reason', 500).isEmpty) {
+        throw invalidMobileRequest;
+      }
     }
 
     var paid = 0;
@@ -388,6 +432,10 @@ class MobileStoreLedger {
       throw const MobileStoreError(409, 'STORE_PAYMENT_EXCESS',
           'Les règlements dépassent le total de cette vente.');
     }
+    if (kind == 'SALE' && consignmentApplication != null &&
+        (consignmentApplication['amount_minor'] as int) > (total as int) - paid) {
+      throw invalidMobileRequest;
+    }
     if (kind == 'PAYMENT' &&
         saleId != null &&
         await hasSharedCredit(txn) &&
@@ -403,8 +451,9 @@ class MobileStoreLedger {
     }
     MobileRow? credit, creditReceipt;
     if (creditSale) {
+      final consignmentApplied = consignmentApplication?['amount_minor'] as int? ?? 0;
       credit = await SharedCreditLedger.prepareSale(txn, id, reference,
-          mobileObject(raw['credit']), (total as int) - paid, actor);
+          mobileObject(raw['credit']), (total as int) - paid - consignmentApplied, actor);
     }
     if (creditPayment) {
       final payment = payments.single;
@@ -495,6 +544,41 @@ class MobileStoreLedger {
         throw invalidMobileRequest;
       }
     }
+    if (consignmentApplication != null) {
+      final customerId = mobileText(consignmentApplication, 'customer_id', 100);
+      final customerRows = await txn.query('customers', columns: ['id'],
+          where: 'id = ? OR store_customer_id = ?',
+          whereArgs: [customerId, customerId], limit: 1);
+      if (customerRows.isEmpty) throw invalidMobileRequest;
+      final available = (await txn.rawQuery('''
+        SELECT COALESCE(SUM(signed_minor),0) AS balance
+        FROM qsm_store_customer_entries WHERE customer_id = ?
+          AND (description LIKE 'Consigne rendue%' OR description LIKE 'Crédit consigne utilisé%')
+      ''', [customerRows.single['id']])).single['balance'] as int;
+      if ((consignmentApplication['amount_minor'] as int) > -available) {
+        throw const MobileStoreError(409, 'CONSIGNMENT_CREDIT_EXCESS',
+            'Le crédit de consigne disponible a changé. Rouvre l’encaissement.');
+      }
+      await txn.insert('qsm_store_customer_entries', {
+        'id': consignmentApplication['id'],
+        'customer_id': customerRows.single['id'],
+        'description': 'Crédit consigne utilisé',
+        'signed_minor': consignmentApplication['amount_minor'],
+        'recorded_at': utcNow(),
+        'sale_id': id,
+      });
+      final paymentEntryId = mobileText(consignmentApplication, 'payment_entry_id', 64);
+      if (paymentEntryId.isNotEmpty) {
+        await txn.insert('qsm_store_customer_entries', {
+          'id': paymentEntryId,
+          'customer_id': customerRows.single['id'],
+          'description': 'Paiement par crédit consigne',
+          'signed_minor': -(consignmentApplication['amount_minor'] as int),
+          'recorded_at': utcNow(),
+          'sale_id': id,
+        });
+      }
+    }
     if (kind == 'DELIVERY') {
       try {
         await SharedStoreDocuments.applyDelivery(txn, raw['delivery'],
@@ -502,6 +586,17 @@ class MobileStoreLedger {
       } on StateError {
         throw invalidMobileRequest;
       }
+    }
+    final acceptedAt = utcNow();
+    if (kind == 'CONSIGNMENT') {
+      final host = (await txn.query('qsm_mobile_host', columns: ['store_id'],
+          where: 'singleton = 1', limit: 1)).singleOrNull;
+      if (host == null) throw invalidMobileRequest;
+      await SharedStoreDocuments.applyConsignmentReturn(
+        txn, raw['consignment_return'], operationId: id,
+        storeId: host['store_id'] as String, actor: actor.name,
+        acceptedAt: acceptedAt,
+      );
     }
     final operation = {
       'id': id,
@@ -517,13 +612,16 @@ class MobileStoreLedger {
         'sale_id': saleId,
       if (raw['document'] != null) 'document': raw['document'],
       if (raw['delivery'] != null) 'delivery': raw['delivery'],
+      if (kind == 'CONSIGNMENT') 'consignment_return': raw['consignment_return'],
+      if (consignmentApplication != null)
+        'consignment_credit_application': consignmentApplication,
     };
     final event = <String, Object?>{
       'id': id,
       'device_id': deviceId,
       'fingerprint': fingerprint,
       'accepted_at':
-          credit?['issued_at'] ?? creditReceipt?['recorded_at'] ?? utcNow(),
+          credit?['issued_at'] ?? creditReceipt?['recorded_at'] ?? acceptedAt,
       'actor': actor.name,
       'operation': jsonEncode(operation),
     };
@@ -568,7 +666,12 @@ class MobileStoreLedger {
             'SELECT COALESCE(SUM(amount_minor), 0) AS paid FROM qsm_mobile_payments WHERE sale_id = ?',
             [saleId]))
         .single['paid'] as int;
-    return (sale!['total_minor'] as int) - paid;
+    final application = sale['consignment_credit_application'];
+    final appliedCredit = application is Map &&
+            application['amount_minor'] is int
+        ? application['amount_minor'] as int
+        : 0;
+    return (sale['total_minor'] as int) - paid - appliedCredit;
   }
 
   static Future<void> _stockItem(

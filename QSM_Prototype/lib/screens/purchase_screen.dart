@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../data/app_database.dart';
+import '../data/currency_settings.dart';
 import '../data/mobile_store_scope.dart';
 import '../data/product_units_repository.dart';
 import '../data/purchase_repository.dart';
@@ -18,12 +19,14 @@ import 'supplier_billing_panel.dart';
 typedef _PurchaseData = ({
   List<Map<String, Object?>> orders,
   List<Map<String, Object?>> suppliers,
+  List<Map<String, Object?>> allSuppliers,
   List<Map<String, Object?>> products,
   List<Map<String, Object?>> locations,
   Map<String, List<ProductUnit>> conversions,
   MobileStoreScope scope,
   List<Map<String, Object?>> submissions,
   String? syncIssue,
+  String currencyCode,
 });
 
 class PurchaseScreen extends StatefulWidget {
@@ -68,9 +71,10 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
     final shared = scope == MobileStoreScope.guest
         ? await _repository.sharedStatus()
         : (submissions: const <Map<String, Object?>>[], issue: null);
-    final (orders, suppliers, products, locations, conversions) = await (
+    final (orders, suppliers, allSuppliers, products, locations, conversions) = await (
       _repository.purchaseOrders(),
       _repository.suppliers(),
+      _repository.allSuppliers(),
       _stock.products(),
       _stock.locations(),
       ProductUnitsRepository(_repository.db).byProduct(),
@@ -78,12 +82,14 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
     return (
       orders: orders,
       suppliers: suppliers,
+      allSuppliers: allSuppliers,
       products: products,
       locations: locations,
       conversions: conversions,
       scope: scope,
       submissions: shared.submissions,
       syncIssue: shared.issue,
+      currencyCode: await configuredCurrencyCode(_repository.db),
     );
   }
 
@@ -97,7 +103,7 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
   }
 
   Future<void> _showOrder(
-      Map<String, Object?> order, MobileStoreScope scope) async {
+      Map<String, Object?> order, MobileStoreScope scope, String currencyCode) async {
     if (_orderOpen) return;
     _orderOpen = true;
     try {
@@ -150,7 +156,7 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
                       ),
                       trailing: Text(
                         (unit.enteredUnitPrice ?? line['unit_cost'] as num)
-                            .toStringAsFixed(2),
+                            .toStringAsFixed(2) + ' $currencyCode',
                       ),
                     ),
                   if (receipts.isNotEmpty) ...[
@@ -342,7 +348,7 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
                       subtitle: Text(
                           "${order['supplier_name']} · ${_statusLabel(order['status'])}"),
                       trailing: const Icon(Icons.chevron_right),
-                      onTap: () => _showOrder(order, data.scope),
+                      onTap: () => _showOrder(order, data.scope, data.currencyCode),
                     );
                   },
                 ),
@@ -369,7 +375,7 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
 
   Widget _suppliers(_PurchaseData data) {
     final search = _supplierSearch.trim().toLowerCase();
-    final suppliers = data.suppliers
+    final suppliers = data.allSuppliers
         .where(
           (supplier) => ['code', 'name', 'phone'].any(
             (key) =>
@@ -419,7 +425,8 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
                     final details = [
                       supplier['code'],
                       supplier['phone'],
-                      supplier['email']
+                      supplier['email'],
+                      if (supplier['active'] != 1) 'Inactif'
                     ]
                         .whereType<String>()
                         .where((value) => value.isNotEmpty)
@@ -427,11 +434,27 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
                     return ListTile(
                       title: Text(supplier['name'] as String),
                       subtitle: Text(details),
-                      trailing: IconButton(
-                        tooltip: 'Modifier le fournisseur',
-                        onPressed: () => _showForm(SupplierForm(
-                            repository: _repository, supplier: supplier)),
-                        icon: const Icon(Icons.edit_outlined),
+                      trailing: PopupMenuButton<String>(
+                        tooltip: 'Gérer le fournisseur',
+                        onSelected: (action) async {
+                          if (action == 'edit') {
+                            await _showForm(SupplierForm(
+                                repository: _repository, supplier: supplier));
+                          } else {
+                            await _setSupplierActive(
+                                supplier, supplier['active'] != 1);
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          const PopupMenuItem(
+                              value: 'edit', child: Text('Modifier')),
+                          PopupMenuItem(
+                            value: 'toggle',
+                            child: Text(supplier['active'] == 1
+                                ? 'Désactiver'
+                                : 'Réactiver'),
+                          ),
+                        ],
                       ),
                     );
                   },
@@ -439,5 +462,24 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
         ),
       ],
     );
+  }
+
+  Future<void> _setSupplierActive(
+      Map<String, Object?> supplier, bool active) async {
+    if (await workflowForm(
+      context,
+      active ? 'Réactiver le fournisseur' : 'Désactiver le fournisseur',
+      [
+        Text(supplier['name'] as String),
+        Text(active
+            ? 'Ce fournisseur pourra être choisi dans les nouvelles commandes.'
+            : 'Ce fournisseur ne sera plus proposé dans les nouvelles commandes. Les factures et commandes existantes sont conservées.'),
+      ],
+      () => _repository.updateSupplier(supplier['id'] as String,
+          {'active': active ? 1 : 0}),
+      submitLabel: active ? 'Réactiver' : 'Désactiver',
+    )) {
+      _reload();
+    }
   }
 }

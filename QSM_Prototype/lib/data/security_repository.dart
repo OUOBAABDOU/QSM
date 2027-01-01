@@ -498,8 +498,8 @@ class SecurityRepository {
       args.add(fromDate.toIso8601String());
     }
     if (toDate != null) {
-      conditions.add('a.created_at <= ?');
-      args.add(toDate.toIso8601String());
+      conditions.add('a.created_at < ?');
+      args.add(toDate.add(const Duration(days: 1)).toIso8601String());
     }
 
     final whereClause =

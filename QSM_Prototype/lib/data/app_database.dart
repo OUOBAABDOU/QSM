@@ -18,6 +18,10 @@ import 'activity_configuration_migration.dart';
 import 'purchase_database_migration.dart';
 import 'sales_database_migration.dart';
 import 'security_migration.dart';
+import 'service_table_migration.dart';
+import 'consignment_migration.dart';
+import 'consignment_credit_migration.dart';
+import 'consignment_sync_migration.dart';
 import 'shared_credit_migration.dart';
 import 'shared_purchases_migration.dart';
 import 'site_database_migration.dart';
@@ -30,7 +34,7 @@ import 'usage_policy_migration.dart';
 class AppDatabase {
   AppDatabase._();
   static final AppDatabase instance = AppDatabase._();
-  static const schemaVersion = 36;
+  static const schemaVersion = 42;
   Database? _db;
 
   bool get isOpen => _db?.isOpen ?? false;
@@ -235,6 +239,24 @@ class AppDatabase {
     }
     if (oldVersion < 36 && newVersion >= 36) {
       await migrateProductImageV36(db);
+    }
+    if (oldVersion < 37 && newVersion >= 37) {
+      await migrateServiceTablesV37(db);
+    }
+    if (oldVersion < 38 && newVersion >= 38) {
+      await migrateConsignmentV38(db);
+    }
+    if (oldVersion < 39 && newVersion >= 39) {
+      await migrateConsignmentCreditV39(db);
+    }
+    if (oldVersion < 40 && newVersion >= 40) {
+      await migrateConsignmentSyncV40(db);
+    }
+    if (oldVersion < 41 && newVersion >= 41) {
+      await migrateConsignmentSyncV41(db);
+    }
+    if (oldVersion < 42 && newVersion >= 42) {
+      await migrateConsignmentSyncV42(db);
     }
   }
 

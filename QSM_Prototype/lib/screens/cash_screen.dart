@@ -4,6 +4,7 @@ import 'package:uuid/uuid.dart';
 import '../core/format/qsm_money_formatter.dart';
 import '../data/app_database.dart';
 import '../data/cash_repository.dart';
+import '../data/currency_settings.dart';
 import '../data/expense_repository.dart';
 import '../data/mobile_store_scope.dart';
 import '../data/money.dart';
@@ -28,24 +29,25 @@ class CashScreen extends StatelessWidget {
     final sync =
         actor == null ? null : StoreSyncRepository(actor, forCash: true);
     return WorkflowPage<
-        (List<DatabaseRow>, List<DatabaseRow>, StoreSyncStatus?)>(
+        (List<DatabaseRow>, List<DatabaseRow>, StoreSyncStatus?, String)>(
       title: 'Caisse',
       writePermission: 'cash.manage',
       refresh: sync == null ? null : StoreSyncRepository.updates,
       load: () async {
         final (registers, sessions) =
             await (cash.registers(), cash.sessions()).wait;
-        return (registers, sessions, await sync?.status());
+        return (registers, sessions, await sync?.status(),
+            await configuredCurrencyCode(AppDatabase.instance.db));
       },
       content: (context, data, reload) {
-        final (registers, sessions, status) = data;
+        final (registers, sessions, status, currencyCode) = data;
         return workflowList([
           workflowAction(
               'Ouvrir une session',
               Icons.lock_open_outlined,
               registers.isEmpty
                   ? null
-                  : () => _open(context, cash, registers, reload)),
+                  : () => _open(context, cash, registers, currencyCode, reload)),
           workflowAction('Nouvelle caisse', Icons.add_business_outlined,
               () => _register(context, cash, reload)),
         ], [
@@ -76,7 +78,8 @@ class CashScreen extends StatelessWidget {
             const Divider(),
             Text('Derniers encaissements partagés',
                 style: Theme.of(context).textTheme.titleMedium),
-            for (final payment in status.payments) StoreSharedPayment(payment),
+            for (final payment in status.payments)
+              StoreSharedPayment(payment, currencyCode: currencyCode),
           ],
           if (status?.ready == true &&
               status!.link?.role != 'STOCK_KEEPER') ...[
@@ -113,14 +116,16 @@ class CashScreen extends StatelessWidget {
   }
 
   Future<void> _open(BuildContext context, CashRepository cash,
-      List<DatabaseRow> registers, VoidCallback reload) async {
+      List<DatabaseRow> registers, String currencyCode,
+      VoidCallback reload) async {
     final options = rowOptions(registers, (row) => row['name'] as String);
     var register = options.keys.first;
     var opening = 0;
     if (await workflowForm(context, 'Ouvrir une session', [
       workflowSelect('Caisse', options, (value) => register = value!,
           initial: register),
-      workflowMoney('Fond de caisse', (value) => opening = value, initial: 0),
+      workflowMoney('Fond de caisse ($currencyCode)', (value) => opening = value,
+          initial: 0),
     ], () async {
       await cash.openSession(
           cashRegisterId: register,
@@ -134,7 +139,8 @@ typedef _SessionData = ({
   DatabaseRow session,
   List<DatabaseRow> transactions,
   List<DatabaseRow> creditSubmissions,
-  int expected
+  int expected,
+  String currencyCode
 });
 
 class _SessionScreen extends StatelessWidget {
@@ -149,18 +155,20 @@ class _SessionScreen extends StatelessWidget {
         writePermission: 'cash.manage',
         refresh: StoreSyncRepository.updates,
         load: () async {
-          final (sessions, transactions, submissions, expected) = await (
+          final (sessions, transactions, submissions, expected, currencyCode) = await (
             cash.sessions(),
             cash.transactions(sessionId),
             cash.creditSubmissions(sessionId),
             cash.expectedCashBalance(sessionId),
+            configuredCurrencyCode(AppDatabase.instance.db),
           ).wait;
           return (
             session:
                 sessions.firstWhere((session) => session['id'] == sessionId),
             transactions: transactions,
             creditSubmissions: submissions,
-            expected: expected
+            expected: expected,
+            currencyCode: currencyCode,
           );
         },
         content: (context, data, reload) {
@@ -186,21 +194,21 @@ class _SessionScreen extends StatelessWidget {
               workflowAction('Sortie d’espèces', Icons.remove,
                   () => _movement(context, register, 'cash_out', reload)),
               workflowAction('Clôturer', Icons.lock_outline,
-                  () => _close(context, data.expected, reload)),
+                  () => _close(context, data.expected, data.currencyCode, reload)),
             ],
           ], [
             Text(session['register_name'] as String,
                 style: Theme.of(context).textTheme.titleLarge),
             ListTile(
                 title:
-                    Text('Espèces théoriques  ${formatAmount(data.expected)}'),
+                    Text('Espèces théoriques  ${_money(data.expected, data.currencyCode)}'),
                 subtitle: Text(
-                    'Fond initial  ${formatAmount(session['opening_amount_minor'] as int)}')),
+                    'Fond initial  ${_money(session['opening_amount_minor'] as int, data.currencyCode)}')),
             if (session['counted_amount_minor'] case final int counted)
               ListTile(
-                  title: Text('Espèces comptées  ${formatAmount(counted)}'),
+                  title: Text('Espèces comptées  ${_money(counted, data.currencyCode)}'),
                   subtitle:
-                      Text('Écart  ${formatAmount(counted - data.expected)}')),
+                      Text('Écart  ${_money(counted - data.expected, data.currencyCode)}')),
             const Divider(),
             for (final item in data.creditSubmissions)
               ListTile(
@@ -229,7 +237,7 @@ class _SessionScreen extends StatelessWidget {
                       row['transaction_type'] == 'payment')
                     'Ouvrir le reçu PDF',
                 ].whereType<String>().join(' · ')),
-                trailing: Text(formatAmount(row['amount_minor'] as int)),
+                trailing: Text(_money(row['amount_minor'] as int, data.currencyCode)),
                 onTap: actor != null &&
                         actor.can('documents.issue') &&
                         row['transaction_type'] == 'payment'
@@ -248,6 +256,9 @@ class _SessionScreen extends StatelessWidget {
         _ => 'Encaissement',
       };
 
+  String _money(int amount, String currencyCode) =>
+      QsmMoneyFormatter.formatMinor(amount, currencyCode: currencyCode);
+
   Future<void> _payment(
       BuildContext context, String register, VoidCallback reload) async {
     final actor = SessionScope.of(context);
@@ -257,15 +268,16 @@ class _SessionScreen extends StatelessWidget {
         SalesRepository(cash.db).searchCustomers(''),
         MobileStoreScope.of(cash.db),
       ).wait;
+      final currencyCode = await configuredCurrencyCode(cash.db);
       if (!context.mounted) return;
       final saleOptions = rowOptions(sales, (row) {
         if (row['shared_credit'] != 1) {
-          return "${row['document_number']} · reste ${formatAmount(row['remaining_minor'] as int)}";
+          return "${row['document_number']} · reste ${QsmMoneyFormatter.formatMinor(row['remaining_minor'] as int, currencyCode: currencyCode)}";
         }
         return [
             row['document_number'] as String,
             if (row['customer_name'] case final String name) name,
-            'Reste ${QsmMoneyFormatter.formatMinor(row['remaining_minor'] as int)}',
+            'Reste ${QsmMoneyFormatter.formatMinor(row['remaining_minor'] as int, currencyCode: currencyCode)}',
             if (row['due_on'] case final String due) 'Échéance $due',
         ].join(' · ');
       });
@@ -284,7 +296,7 @@ class _SessionScreen extends StatelessWidget {
         workflowSelect('Client pour un paiement libre', customerOptions,
             (value) => customer = value,
             emptyLabel: 'Aucun client'),
-        workflowMoney('Montant encaissé', (value) => amount = value,
+        workflowMoney('Montant encaissé ($currencyCode)', (value) => amount = value,
             positive: true),
         workflowSelect(
             'Mode de paiement', paymentMethods, (value) => method = value!,
@@ -314,8 +326,10 @@ class _SessionScreen extends StatelessWidget {
   Future<void> _movement(BuildContext context, String register, String type,
       VoidCallback reload) async {
     var amount = 0, note = '';
+    final currencyCode = await configuredCurrencyCode(cash.db);
     if (await workflowForm(context, _label(type), [
-      workflowMoney('Montant', (value) => amount = value, positive: true),
+      workflowMoney('Montant ($currencyCode)', (value) => amount = value,
+          positive: true),
       workflowText('Motif', (value) => note = value),
     ], () async {
       await cash.recordCashMovement(
@@ -328,15 +342,15 @@ class _SessionScreen extends StatelessWidget {
     })) reload();
   }
 
-  Future<void> _close(
-      BuildContext context, int expected, VoidCallback reload) async {
+  Future<void> _close(BuildContext context, int expected, String currencyCode,
+      VoidCallback reload) async {
     var counted = 0;
     if (await workflowForm(
         context,
         'Clôturer la session',
         [
-          Text('Solde théorique en espèces  ${formatAmount(expected)}'),
-          workflowMoney('Montant compté', (value) => counted = value),
+          Text('Solde théorique en espèces  ${QsmMoneyFormatter.formatMinor(expected, currencyCode: currencyCode)}'),
+          workflowMoney('Montant compté ($currencyCode)', (value) => counted = value),
         ],
         () => cash.closeSession(
             sessionId: sessionId,

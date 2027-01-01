@@ -45,11 +45,13 @@ class DeliveriesScreen extends StatelessWidget {
       writePermission: 'deliveries.manage',
       load: () => (
         deliveries.listDeliveries(),
-        deliveries.partners(),
+        deliveries.allPartners(),
         sales.listDocuments(type: 'SALE', status: 'VALIDATED')
       ).wait,
       content: (context, data, reload) {
         final (rows, partners, sales) = data;
+        final activePartners =
+            partners.where((row) => row['active'] == 1).toList();
         return workflowList([
           workflowAction(
               'Nouvelle livraison',
@@ -57,7 +59,7 @@ class DeliveriesScreen extends StatelessWidget {
               sales.isEmpty
                   ? null
                   : () => _newDelivery(
-                      context, deliveries, sales, partners, reload)),
+                      context, deliveries, sales, activePartners, reload)),
           workflowAction('Nouveau prestataire', Icons.person_add_outlined,
               () => _newPartner(context, deliveries, reload)),
         ], [
@@ -88,7 +90,35 @@ class DeliveriesScreen extends StatelessWidget {
           for (final partner in partners)
             ListTile(
               title: Text(partner['name'] as String),
-              subtitle: Text(_partnerTypes[partner['partner_type']]!),
+              subtitle: Text([
+                _partnerTypes[partner['partner_type']]!,
+                if (partner['company_name'] case final String company)
+                  company,
+                if (partner['phone'] case final String phone) phone,
+                if (partner['vehicle_info'] case final String vehicle)
+                  vehicle,
+                if (partner['active'] != 1) 'Inactif',
+              ].join(' · ')),
+              trailing: PopupMenuButton<String>(
+                tooltip: 'Gérer le prestataire',
+                onSelected: (action) async {
+                  if (action == 'edit') {
+                    await _editPartner(context, deliveries, partner, reload);
+                  } else {
+                    await _setPartnerActive(
+                        context, deliveries, partner, partner['active'] != 1, reload);
+                  }
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: 'edit', child: Text('Modifier')),
+                  PopupMenuItem(
+                    value: 'toggle',
+                    child: Text(partner['active'] == 1
+                        ? 'Désactiver'
+                        : 'Réactiver'),
+                  ),
+                ],
+              ),
             ),
         ]);
       },
@@ -101,7 +131,8 @@ class DeliveriesScreen extends StatelessWidget {
         name = '',
         phone = '',
         company = '',
-        vehicle = '';
+        vehicle = '',
+        notes = '';
     if (await workflowForm(context, 'Nouveau prestataire', [
       workflowSelect(
           'Type de prestataire', _partnerTypes, (value) => type = value!,
@@ -111,14 +142,66 @@ class DeliveriesScreen extends StatelessWidget {
       workflowText('Téléphone', (value) => phone = value),
       workflowText('Entreprise', (value) => company = value),
       workflowText('Véhicule', (value) => vehicle = value),
+      workflowText('Notes', (value) => notes = value),
     ], () async {
       await repository.createPartner(
           type: type,
           name: name,
           phone: nonEmpty(phone),
           companyName: nonEmpty(company),
-          vehicleInfo: nonEmpty(vehicle));
+          vehicleInfo: nonEmpty(vehicle),
+          notes: nonEmpty(notes));
     })) reload();
+  }
+
+  Future<void> _editPartner(BuildContext context,
+      DeliveryRepository repository, DatabaseRow partner,
+      VoidCallback reload) async {
+    var type = partner['partner_type'] as String;
+    var name = partner['name'] as String;
+    var phone = partner['phone'] as String? ?? '';
+    var company = partner['company_name'] as String? ?? '';
+    var vehicle = partner['vehicle_info'] as String? ?? '';
+    var notes = partner['notes'] as String? ?? '';
+    if (await workflowForm(context, 'Modifier le prestataire', [
+      workflowSelect('Type de prestataire', _partnerTypes,
+          (value) => type = value!, initial: type),
+      workflowText('Nom du prestataire', (value) => name = value,
+          initial: name, required: true),
+      workflowText('Téléphone', (value) => phone = value, initial: phone),
+      workflowText('Entreprise', (value) => company = value, initial: company),
+      workflowText('Véhicule', (value) => vehicle = value, initial: vehicle),
+      workflowText('Notes', (value) => notes = value, initial: notes),
+    ], () async {
+      await repository.updatePartner(
+        id: partner['id'] as String,
+        type: type,
+        name: name,
+        phone: nonEmpty(phone),
+        companyName: nonEmpty(company),
+        vehicleInfo: nonEmpty(vehicle),
+        notes: nonEmpty(notes),
+      );
+    })) reload();
+  }
+
+  Future<void> _setPartnerActive(BuildContext context,
+      DeliveryRepository repository, DatabaseRow partner, bool active,
+      VoidCallback reload) async {
+    if (await workflowForm(
+      context,
+      active ? 'Réactiver le prestataire' : 'Désactiver le prestataire',
+      [
+        Text(partner['name'] as String),
+        Text(active
+            ? 'Le prestataire pourra être choisi pour de nouvelles livraisons.'
+            : 'Le prestataire ne sera plus proposé pour les nouvelles livraisons. Son historique est conservé.'),
+      ],
+      () => repository.setPartnerActive(partner['id'] as String, active),
+      submitLabel: active ? 'Réactiver' : 'Désactiver',
+    )) {
+      reload();
+    }
   }
 
   Future<void> _newDelivery(

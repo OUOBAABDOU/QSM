@@ -7,6 +7,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../data/operation_transaction.dart';
 import '../data/security_repository.dart';
+import '../data/currency_settings.dart';
 import '../data/commercial_document_repository.dart';
 import '../data/local_backup_repository.dart';
 import '../data/store_offline_migration.dart';
@@ -378,6 +379,7 @@ class AdminScreen extends StatelessWidget {
       final rows = await _security.db.query('qsm_settings',
           where:
               "key IN ('pos_discount_limit_minor','expense_approval_minor')");
+      final currencyCode = await configuredCurrencyCode(_security.db);
       final settings = {
         for (final row in rows) row['key']: int.parse(row['value'] as String)
       };
@@ -388,10 +390,10 @@ class AdminScreen extends StatelessWidget {
           context,
           'Seuils d’approbation',
           [
-            workflowMoney('Remise maximale sans autorisation',
+            workflowMoney('Remise maximale sans autorisation ($currencyCode)',
                 (value) => discount = value,
                 initial: discount),
-            workflowMoney('Dépense soumise à approbation à partir de',
+            workflowMoney('Dépense soumise à approbation à partir de ($currencyCode)',
                 (value) => expense = value,
                 initial: expense),
           ],

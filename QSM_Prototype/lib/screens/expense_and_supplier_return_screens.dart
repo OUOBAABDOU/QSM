@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
+import '../core/format/qsm_money_formatter.dart';
+import '../data/currency_settings.dart';
 import '../data/expense_repository.dart';
 import '../data/money.dart';
 import '../data/supplier_returns_repository.dart';
@@ -25,13 +27,16 @@ class ExpensesScreen extends StatelessWidget {
   final bool open;
 
   @override
-  Widget build(BuildContext context) => WorkflowPage<List<DatabaseRow>>(
+  Widget build(BuildContext context) => WorkflowPage<(List<DatabaseRow>, String)>(
         title: 'Dépenses de caisse',
-        load: () => repository.list(cashSession),
-        content: (context, items, reload) => workflowList([
+        load: () async => (await repository.list(cashSession),
+            await configuredCurrencyCode(repository.session.repository.db)),
+        content: (context, data, reload) {
+          final (items, currencyCode) = data;
+          return workflowList([
           if (open)
             workflowAction('Déclarer une dépense', Icons.add,
-                () => _submit(context, reload)),
+                () => _submit(context, currencyCode, reload)),
         ], [
           if (items.isEmpty)
             const ListTile(title: Text('Aucune dépense pour cette session.')),
@@ -49,7 +54,7 @@ class ExpensesScreen extends StatelessWidget {
                   spacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text(formatAmount(row['amount_minor'] as int)),
+                    Text(_money(row['amount_minor'] as int, currencyCode)),
                     if (row['status'] == 'PENDING' &&
                         repository.session.can('expenses.approve')) ...[
                       TextButton(
@@ -61,19 +66,23 @@ class ExpensesScreen extends StatelessWidget {
                     ],
                     if (row['status'] == 'APPROVED')
                       TextButton(
-                          onPressed: () => _pay(context, row, reload),
+                          onPressed: () => _pay(context, row, currencyCode, reload),
                           child: const Text('Payer')),
                   ]),
             ),
-        ]),
+        ]);
+        },
       );
 
-  Future<void> _submit(BuildContext context, VoidCallback reload) async {
+  String _money(int amount, String currencyCode) =>
+      QsmMoneyFormatter.formatMinor(amount, currencyCode: currencyCode);
+
+  Future<void> _submit(BuildContext context, String currencyCode, VoidCallback reload) async {
     var amount = 0, category = '', description = '', receipt = '';
     var personal = false;
     final key = const Uuid().v4();
     if (await workflowForm(context, 'Déclarer une dépense', [
-      workflowMoney('Montant', (value) => amount = value, positive: true),
+      workflowMoney('Montant ($currencyCode)', (value) => amount = value, positive: true),
       DropdownButtonFormField<bool>(
         initialValue: false,
         decoration: const InputDecoration(labelText: 'Type de dépense'),
@@ -112,11 +121,11 @@ class ExpensesScreen extends StatelessWidget {
   }
 
   Future<void> _pay(
-      BuildContext context, DatabaseRow row, VoidCallback reload) async {
+      BuildContext context, DatabaseRow row, String currencyCode, VoidCallback reload) async {
     final key = const Uuid().v4();
     if (await workflowForm(context, 'Payer en espèces', [
       Text(
-          "${row['description']} · ${formatAmount(row['amount_minor'] as int)}"),
+          "${row['description']} · ${_money(row['amount_minor'] as int, currencyCode)}"),
       const Text(
           'Le paiement sera inscrit au journal de la caisse ouverte sur ce poste.'),
     ], () async {
@@ -131,10 +140,15 @@ class SupplierReturnsPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) =>
-      WorkflowPage<(List<DatabaseRow>, List<DatabaseRow>)>(
-        load: () => (repository.history(), repository.eligible()).wait,
+      WorkflowPage<(List<DatabaseRow>, List<DatabaseRow>, String)>(
+        load: () async {
+          final (history, eligible) =
+              await (repository.history(), repository.eligible()).wait;
+          return (history, eligible,
+              await configuredCurrencyCode(repository.session.repository.db));
+        },
         content: (context, data, reload) {
-          final (returns, eligible) = data;
+          final (returns, eligible, currencyCode) = data;
           return workflowList([
             workflowAction(
                 'Nouveau retour fournisseur',
@@ -152,7 +166,8 @@ class SupplierReturnsPanel extends StatelessWidget {
                 subtitle: Text(
                     "${row['supplier_name']} · ${row['receipt_number']} · "
                     "${quantityText(row['quantity'] as num)} ${row['unit']} · ${row['reason']}"),
-                trailing: Text(formatAmount(row['credit_minor'] as int)),
+                trailing: Text(QsmMoneyFormatter.formatMinor(
+                    row['credit_minor'] as int, currencyCode: currencyCode)),
               ),
           ]);
         },

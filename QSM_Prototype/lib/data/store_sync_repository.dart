@@ -474,6 +474,18 @@ class StoreSyncRepository {
             actor: name);
       }
     }
+    if (kind == 'CONSIGNMENT' && operation['consignment_return'] != null) {
+      await SharedStoreDocuments.applyConsignmentReturn(
+        txn,
+        operation['consignment_return'],
+        operationId: id,
+        storeId: link.storeId,
+        actor: name,
+        acceptedAt: change['accepted_at'] as String,
+      );
+    } else if (kind == 'CONSIGNMENT') {
+      throw StateError('Synchronise le retour de consigne avec un accès Caisse.');
+    }
 
     for (final payment in (operation['payments'] as List).map(storeObject)) {
       final paymentId = payment['id'] as String;

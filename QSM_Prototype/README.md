@@ -14,13 +14,18 @@ Prototype de **QUINCAILLERIE STOCK MANAGER**, application Flutter destinée à W
 - Référence SKU unique, code-barres facultatif, prix d'achat/vente, seuil minimum et description.
 - Stock par emplacement avec entrées, sorties, transferts et historique filtrable.
 - Fournisseurs et commandes d'achat avec réceptions partielles ou totales et création des entrées en stock correspondantes.
-- Clients, devis et ventes, avec contrôle du stock à la validation de la vente.
-- Caisse avec sessions, encaissements partiels et journal des espèces.
+- Clients, devis et ventes directes, avec contrôle du stock à la validation.
+- Vente rapide maquis avec photos des produits, quantités par unité ou caisse,
+  additions de table, règlement direct et historique des factures.
+- Consignes de contenants avec retours, remboursement, crédit client et déduction
+  des soldes dus.
+- Caisse avec sessions, paiements mixtes et partiels, mouvements d’espèces,
+  dépenses, clôture et journal des encaissements.
 - Livraisons partielles ou complètes, suivi des prestataires et confirmation de réception.
 - Chantiers avec affectations, consommations et retours de matériel.
 - Factures fournisseurs avec suivi des règlements et du solde.
 - Base SQLite locale créée automatiquement dans le dossier Documents de l'utilisateur.
-- QSM met à niveau le schéma SQLite à la version 27 à l’ouverture.
+- QSM met à niveau le schéma SQLite à la version 42 à l’ouverture.
 - Stocks avancés avec lots, séries, seuils par emplacement, inventaires et réceptions partielles de transferts.
 - Comptes locaux, permissions par rôle et journal d’audit. Le propriétaire choisit ses identifiants au premier démarrage.
 - Contacts client ou fournisseur, soldes initiaux et règlements, avec reprise des ventes et factures dans les relevés.
@@ -34,6 +39,11 @@ Prototype de **QUINCAILLERIE STOCK MANAGER**, application Flutter destinée à W
 - Tarifs détail, gros et professionnel dans le catalogue, les devis, les ventes et les factures.
 - Scan des codes-barres et QR par caméra sur Android dans le catalogue, les fiches produits, les devis et les ventes.
 - Réservation de stock sur les ventes en brouillon, avec suivi du physique, du réservé et du disponible par emplacement.
+- Synchronisation des ventes, paiements, crédits clients, achats et consignes
+  entre l’hôte du magasin et les caisses connectées, avec file d’attente et
+  journal de rapprochement.
+- Devise configurée partagée par les prix, les formulaires financiers, les
+  tableaux de bord et les documents commerciaux.
 
 ## Réserver du stock pour une vente
 

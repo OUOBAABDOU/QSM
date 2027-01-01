@@ -5,15 +5,20 @@ import '../data/money.dart';
 import '../data/mobile_store_scope.dart';
 import '../data/pos_repository.dart';
 import '../data/cash_repository.dart';
+import '../data/currency_settings.dart';
 import '../widgets/save_dialog.dart';
 import '../widgets/workflow_widgets.dart';
 
 class PosDialogs {
-  PosDialogs(this.repository, {this.simplified = false});
+  PosDialogs(this.repository,
+      {this.simplified = false, this.directCheckout = false});
   final PosRepository repository;
   final bool simplified;
+  final bool directCheckout;
 
   Future<bool> checkout(BuildContext context, DatabaseRow document) async {
+    final currencyCode =
+        await configuredCurrencyCode(repository.session.repository.db);
     var sessions = await repository.openSessions();
     var options = _cashOptions(sessions, document['location_id']);
     final credit = document['payment_mode'] == 'CREDIT';
@@ -45,7 +50,7 @@ class PosDialogs {
           workflowSelect(
               'Caisse', registerOptions, (value) => register = value!,
               initial: register),
-          workflowMoney('Fond de caisse', (value) => openingAmount = value,
+          workflowMoney('Fond de caisse ($currencyCode)', (value) => openingAmount = value,
               initial: 0),
         ],
         () async {
@@ -65,13 +70,19 @@ class PosDialogs {
       }
     }
     final total = amountInMinorUnits(document['grand_total'] as num);
-    final payments = [if (total > 0) _TenderDraft(total)];
+    final availableCredit = await repository.availableConsignmentCredit(
+        document['customer_id'] as String?);
+    final creditApplied = availableCredit < total ? availableCredit : total;
+    final toPay = total - creditApplied;
+    final payments = [if (toPay > 0) _TenderDraft(toPay)];
     var register = options.keys.first, change = 0;
     var due = '';
     final key = const Uuid().v4();
     final saved = await workflowForm(context, 'Encaisser et valider la vente', [
       Text(
-          "Vente ${document['document_number']} · total ${formatAmount(total)}"),
+          "Vente ${document['document_number']} · total ${formatAmount(total)} $currencyCode"),
+      if (creditApplied > 0)
+        Text('Crédit de consigne appliqué : ${formatAmount(creditApplied)} $currencyCode · reste à régler ${formatAmount(toPay)} $currencyCode'),
       workflowSelect('Session de caisse', options, (value) => register = value!,
           initial: register),
       if (credit) ...[
@@ -82,6 +93,9 @@ class PosDialogs {
       if (guestCredit)
         const Text(
             'Le crédit et son acompte sont enregistrés après confirmation de l’hôte.'),
+      if (directCheckout)
+        Text('Total à encaisser : ${formatAmount(toPay)} $currencyCode. '
+            'Tu peux ajouter plusieurs moyens de paiement.'),
       StatefulBuilder(
           builder: (context, update) => Column(spacing: 8, children: [
                 for (final payment in payments)
@@ -97,21 +111,27 @@ class PosDialogs {
                               changed: (value) => update(() {
                                     payment.method = value!;
                                   }))),
-                      IconButton(
-                          tooltip: 'Retirer ce règlement',
-                          icon: const Icon(Icons.remove_circle_outline),
-                          onPressed: () => update(() {
-                                payments.remove(payment);
-                              })),
+                      if (!directCheckout || payments.length > 1)
+                        IconButton(
+                            tooltip: 'Retirer ce règlement',
+                            icon: const Icon(Icons.remove_circle_outline),
+                            onPressed: () => update(() {
+                                  payments.remove(payment);
+                                  if (directCheckout && payments.length == 1) {
+                                    payments.single.amount = toPay;
+                                  }
+                                })),
                     ]),
-                    workflowMoney(
-                        'Montant appliqué', (value) => payment.amount = value,
-                        initial: payment.amount, positive: true),
+                    if (!directCheckout || payments.length > 1)
+                      workflowMoney(
+                          'Montant appliqué ($currencyCode)', (value) => payment.amount = value,
+                          initial: payment.amount, positive: true),
                     if (payment.method == 'cash')
-                      workflowText('Espèces remises (facultatif)',
+                      workflowText('Espèces remises en $currencyCode (facultatif)',
                           (value) => payment.received = value),
-                    workflowText('Référence du paiement',
-                        (value) => payment.reference = value),
+                    if (!directCheckout || payment.method != 'cash')
+                      workflowText('Référence du paiement',
+                          (value) => payment.reference = value),
                   ]),
                 if (!simplified)
                   TextButton.icon(
@@ -138,7 +158,7 @@ class PosDialogs {
     }, submitLabel: 'Valider et enregistrer');
     if (saved && context.mounted && change > 0) {
       await workflowDetails(context, 'Vente enregistrée',
-          [Text('Monnaie à rendre ${formatAmount(change)}')]);
+          [Text('Monnaie à rendre ${formatAmount(change)} $currencyCode')]);
     }
     return saved;
   }
@@ -157,6 +177,45 @@ class PosDialogs {
       throw ArgumentError('Montant d’espèces remis invalide.');
     }
     return amountInMinorUnits(number);
+  }
+
+  Future<bool> consignmentReturn(BuildContext context, DatabaseRow document,
+      List<DatabaseRow> lines) async {
+    final eligible = lines.where((row) =>
+        (row['units_sold'] as num) - (row['units_returned'] as num) > 0).toList();
+    if (eligible.isEmpty) throw StateError('Aucun contenant consigné ne reste à rendre.');
+    final sessions = await repository.openSessions(forReturn: true);
+    final cashOptions = _cashOptions(sessions, document['location_id']);
+    var selected = eligible.first['id'] as String;
+    var quantity = 1.0, reason = '';
+    String? cashSession = cashOptions.keys.firstOrNull;
+    final customer = document['customer_id'] as String?;
+    final accountAllowed = customer != null;
+    var method = accountAllowed && !repository.session.can('cash.manage')
+        ? 'customer_account'
+        : 'cash';
+    final key = const Uuid().v4();
+    return workflowForm(context, 'Retour de contenants consignés', [
+      workflowSelect('Contenant', rowOptions(eligible, (row) =>
+          "${row['product_name']} · ${row['unit_name']} · reste ${quantityText((row['units_sold'] as num) - (row['units_returned'] as num))}"),
+          (value) => selected = value!, initial: selected),
+      workflowNumber('Quantité rendue', (value) => quantity = value, initial: '1', positive: true),
+      workflowSelect('Mode de retour', {
+        if (repository.session.can('cash.manage')) ...paymentMethods,
+        if (accountAllowed) 'customer_account': 'Créditer le compte client',
+      }, (value) => method = value!, initial: method),
+      workflowSelect('Caisse (requise pour un remboursement en espèces)', cashOptions, (value) => cashSession = value,
+          emptyLabel: 'Aucune caisse ouverte'),
+      if (accountAllowed)
+        const Text('Pour un retour au compte, la part déjà encaissée devient un crédit réutilisable. La part encore impayée est déduite du solde dû.'),
+      workflowText('Motif', (value) => reason = value, required: true),
+    ], () async {
+      if (method != 'customer_account' && cashSession == null) throw StateError('Ouvre une caisse pour rembourser la consigne.');
+      await repository.returnConsignment(consignmentLineId: selected,
+          quantity: quantity, method: method,
+          applyToCustomerAccount: method == 'customer_account', reason: reason,
+          cashSession: method == 'customer_account' ? null : cashSession, key: key);
+    });
   }
 
   Future<bool> customerReturn(BuildContext context, DatabaseRow document,

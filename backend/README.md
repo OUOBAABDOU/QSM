@@ -78,7 +78,7 @@ Pour ce test local, le PC garde FastAPI et PostgreSQL en service sur le réseau 
 
 ## Associer les appareils depuis QSM
 
-Le lot 2 ajoute **Appareils du magasin** dans **Menu → Administration** de l’application principale. Pour la recette, applique `alembic upgrade head` à la base de test du PC afin d’ajouter la migration `0003`. Prépare les comptes serveur **propriétaire**, **magasinier** et **caissier** avec `app.seed` selon la procédure de lancement.
+**Appareils du magasin** se trouve dans **Menu → Administration** de l’application principale. Pour la recette, applique `alembic upgrade head` à la base de test du PC afin d’installer toutes les migrations disponibles. Prépare les comptes serveur **propriétaire**, **magasinier** et **caissier** avec `app.seed` selon la procédure de lancement.
 
 Sur le point d’accès, saisis l’adresse du PC dans l’écran **Appareils du magasin**. Le client de test accepte une IPv4 privée en HTTP. Le client de distribution utilise HTTPS.
 
@@ -91,7 +91,7 @@ Pour la recette, répète l’initialisation sur une base d’essai. Le stock re
 
 ## Synchroniser les opérations dans QSM
 
-L’application principale QSM se relie au magasin sur le PC. Applique `alembic upgrade head` à la base PostgreSQL de **test** pour installer les migrations du journal et du stock hors réseau jusqu’à `0005`. QSM met sa base locale à la version SQLite 24 au démarrage et conserve les opérations en attente.
+L’application principale QSM se relie au magasin sur le PC. Applique `alembic upgrade head` à la base PostgreSQL de **test** pour installer les migrations disponibles. QSM met sa base locale à jour au démarrage et conserve les opérations en attente.
 
 1. Relie le PC et les deux téléphones au même point d’accès. Dans QSM, associe les appareils et reprends le stock de départ sur chacun. Si le stock a été repris avec le lot 2, ouvre d’abord **Administration → Appareils du magasin → Vérifier le stock de départ**. Le rapprochement contrôle les correspondances du catalogue et les quantités avant de rejoindre le journal actuel.
 2. Dans **Stocks**, touche **Activer la reprise** sur chaque appareil et saisis le mot de passe du compte serveur associé. QSM enregistre un accès de synchronisation propre à l’appareil qui expire après 30 jours. Le mot de passe sert à l’activation. **Synchroniser** reste disponible après l’activation.
@@ -101,6 +101,8 @@ L’application principale QSM se relie au magasin sur le PC. Applique `alembic 
 Dans **Stocks** et **Caisse**, le journal indique **En attente**, **Synchronisé** ou **À valider** et la date de la dernière synchronisation complète. Les encaissements du magasin apparaissent dans **Derniers encaissements partagés**. Le rapprochement d’une session de caisse prend en compte les montants réellement enregistrés sur cet appareil.
 
 Les ventes, les règlements et les mouvements des réceptions d’achats ou de stock utilisent les articles et emplacements associés au serveur. Une réception avec une référence non rattachée, un lot ou un numéro de série passe **À valider**. Sur une caisse associée, la validation d’une vente exige une référence rattachée et un quota disponible pour la quantité vendue.
+
+Les consignes configurées par unité de vente sont partagées avec les ventes. Un retour de contenant est envoyé avec la vente d’origine, la quantité et le montant calculé. Le serveur refuse un retour supérieur au nombre vendu ou un montant incohérent. Le remboursement en argent et le retour au compte client sont distincts; pour une vente partiellement payée, le crédit réutilisable et la dette déduite sont transmis séparément. Les crédits disponibles peuvent réduire une vente au comptant ou une vente à crédit, puis le solde restant est vérifié par l’hôte. Un reçu PDF de retour est accessible depuis l’historique de la vente.
 
 ## Reprendre après une coupure
 

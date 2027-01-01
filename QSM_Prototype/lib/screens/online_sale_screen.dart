@@ -6,6 +6,8 @@ import 'package:path_provider/path_provider.dart';
 import '../core/format/qsm_money_formatter.dart';
 import '../core/network/qsm_api_client.dart';
 import '../core/network/server_invitation.dart';
+import '../data/app_database.dart';
+import '../data/currency_settings.dart';
 import '../data/online_sales_repository.dart';
 import '../widgets/barcode_scan_button.dart';
 import '../widgets/password_field.dart';
@@ -33,6 +35,7 @@ class _OnlineSaleScreenState extends State<OnlineSaleScreen> {
   PendingOnlineSale? _pending;
   OnlineReceipt? _receipt;
   String? _error;
+  String _currencyCode = 'XOF';
   bool _busy = true;
 
   @override
@@ -43,7 +46,17 @@ class _OnlineSaleScreenState extends State<OnlineSaleScreen> {
     } on QsmApiException catch (error) {
       _error = error.message;
     }
+    _loadCurrency();
     _restoreServer();
+  }
+
+  Future<void> _loadCurrency() async {
+    try {
+      final code = await configuredCurrencyCode(AppDatabase.instance.db);
+      if (mounted) setState(() => _currencyCode = code);
+    } catch (_) {
+      // Keep the standard currency when the local setting is unavailable.
+    }
   }
 
   Future<File> _serverSettings() async {
@@ -264,7 +277,7 @@ class _OnlineSaleScreenState extends State<OnlineSaleScreen> {
           'Ouvrir la caisse',
           [
             workflowMoney(
-              'Fond de caisse (FCFA)',
+              'Fond de caisse ($_currencyCode)',
               (value) => opening = value,
               initial: 0,
             ),
@@ -303,7 +316,7 @@ class _OnlineSaleScreenState extends State<OnlineSaleScreen> {
           [
             Text('Total à payer  ${_fcfa(draft.totalMinor)}'),
             workflowMoney(
-              'Espèces reçues (FCFA)',
+              'Espèces reçues ($_currencyCode)',
               (value) => received = value,
               initial: draft.totalMinor,
               positive: true,
@@ -357,7 +370,10 @@ class _OnlineSaleScreenState extends State<OnlineSaleScreen> {
     }
   }
 
-  String _fcfa(int amount) => QsmMoneyFormatter.formatMinor(amount);
+  String _fcfa(int amount) => QsmMoneyFormatter.formatMinor(
+        amount,
+        currencyCode: _currencyCode,
+      );
 
   int? get _estimate {
     const maximum = 9000000000000000;

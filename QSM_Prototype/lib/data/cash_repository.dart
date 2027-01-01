@@ -99,13 +99,20 @@ class CashRepository {
       {String? saleId}) async {
     final rows = await executor.rawQuery('''
       SELECT d.id, d.document_number, d.customer_id, d.grand_total,
+        d.credit_due_on AS due_on,
         COALESCE((SELECT SUM(r.credit_minor) FROM sale_returns r
           JOIN sales_document_lines sl ON sl.id = r.sale_line_id
           WHERE sl.document_id = d.id), 0) AS return_minor,
         COALESCE((SELECT SUM(CASE t.transaction_type
           WHEN 'payment' THEN t.amount_minor
-          WHEN 'refund' THEN -t.amount_minor
-          ELSE 0 END) FROM cash_transactions t WHERE t.sale_id = d.id), 0) AS paid_minor
+          WHEN 'refund' THEN CASE WHEN t.reference = 'CONSIGNE' THEN 0 ELSE -t.amount_minor END
+          ELSE 0 END) FROM cash_transactions t WHERE t.sale_id = d.id), 0)
+        + COALESCE((SELECT SUM(e.amount_minor) FROM consignment_account_entries e
+          WHERE e.sale_id = d.id AND e.entry_type IN ('apply','writeoff')), 0)
+        + COALESCE((SELECT SUM(-e.signed_minor) FROM qsm_store_customer_entries e
+          WHERE e.sale_id = d.id AND e.description = 'Paiement par crédit consigne'), 0)
+        - COALESCE((SELECT SUM(e.signed_minor) FROM qsm_store_customer_entries e
+          WHERE e.sale_id = d.id AND e.description = 'Consigne déduite · impayé'), 0) AS paid_minor
       FROM sales_documents d
       WHERE d.document_type = 'SALE' AND d.status = 'VALIDATED'
         AND d.origin != 'STORE'

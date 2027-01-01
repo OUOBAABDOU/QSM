@@ -49,9 +49,14 @@ class _SimpleHomeState extends State<SimpleHome> {
     final session = widget.session;
     String t(String fr, String en) =>
         simpleText(widget.profile.language, fr, en);
+    final maquis = widget.profile.activity == ActivityProfile.maquis;
     final actions = [
       if (session.can('sales.create'))
-        ('sales', Icons.point_of_sale, t('Vendre', 'Sell')),
+        (
+          'sales',
+          maquis ? Icons.local_drink_outlined : Icons.point_of_sale,
+          maquis ? t('Vente rapide', 'Quick sale') : t('Vendre', 'Sell')
+        ),
       if (session.can('products.manage'))
         (
           'product',
@@ -147,12 +152,33 @@ class _SimpleHomeState extends State<SimpleHome> {
                   Icons.inventory_2_outlined,
                   value == 0 ? QsmTone.success : QsmTone.warning
                 ),
+              if (data.expiryAlertCount case final value?)
+                (
+                  t('Lots à surveiller', 'Lots to review'),
+                  '$value',
+                  Icons.event_busy_outlined,
+                  value == 0 ? QsmTone.success : QsmTone.warning
+                ),
               if (data.stockValueMinor case final value?)
                 (
                   t('Valeur estimée du stock', 'Estimated stock value'),
                   amount(value),
                   Icons.inventory_2_outlined,
                   QsmTone.info
+                ),
+              if (data.overdueCustomerCreditMinor case final value?)
+                (
+                  t('Crédits clients en retard', 'Overdue customer credit'),
+                  amount(value),
+                  Icons.person_alert_outlined,
+                  value == 0 ? QsmTone.success : QsmTone.warning
+                ),
+              if (data.overdueSupplierInvoiceMinor case final value?)
+                (
+                  t('Factures fournisseurs en retard', 'Overdue supplier invoices'),
+                  amount(value),
+                  Icons.receipt_long_outlined,
+                  value == 0 ? QsmTone.success : QsmTone.warning
                 ),
             ];
             return Column(
@@ -348,6 +374,14 @@ class _DailySummaryScreenState extends State<DailySummaryScreen> {
                   t('Dépenses personnelles payées', 'Paid personal expenses'),
                   value
                 ),
+              if (data.cashBalanceMinor case final value?)
+                (t('Solde espèces théorique', 'Expected cash balance'), value),
+              if (data.stockValueMinor case final value?)
+                (t('Valeur estimée du stock', 'Estimated stock value'), value),
+              if (data.overdueCustomerCreditMinor case final value?)
+                (t('Crédits clients en retard', 'Overdue customer credit'), value),
+              if (data.overdueSupplierInvoiceMinor case final value?)
+                (t('Factures fournisseurs en retard', 'Overdue supplier invoices'), value),
               if (data.estimatedMarginMinor case final value?)
                 (
                   t('Marge estimée avant retours et taxes',
@@ -382,6 +416,23 @@ class _DailySummaryScreenState extends State<DailySummaryScreen> {
                   ListTile(
                       title: Text(t('Nombre de ventes', 'Number of sales')),
                       trailing: Text('$count')),
+                if (data.stockAlertCount case final count?)
+                  ListTile(
+                    leading: Icon(count > 0
+                        ? Icons.warning_amber_outlined
+                        : Icons.check_circle_outline),
+                    title: Text(t('Articles sous le seuil', 'Items at or below minimum stock')),
+                    trailing: Text('$count'),
+                  ),
+                if (data.expiryAlertCount case final count?)
+                  ListTile(
+                    leading: Icon(count > 0
+                        ? Icons.event_busy_outlined
+                        : Icons.check_circle_outline),
+                    title: Text(t('Lots périmés ou proches de la date',
+                        'Expired or soon-to-expire lots')),
+                    trailing: Text('$count'),
+                  ),
                 for (final (label, value) in lines)
                   Card(
                       child: ListTile(
@@ -406,6 +457,10 @@ class _DailySummaryScreenState extends State<DailySummaryScreen> {
                               .formatFullDate(_day),
                           if (data.saleCount case final count?)
                             '${t('Nombre de ventes', 'Number of sales')} · $count',
+                          if (data.stockAlertCount case final count?)
+                            '${t('Articles sous le seuil', 'Items at or below minimum stock')} · $count',
+                          if (data.expiryAlertCount case final count?)
+                            '${t('Lots périmés ou proches de la date', 'Expired or soon-to-expire lots')} · $count',
                           for (final (label, value) in lines)
                             '$label · ${amount(value)}',
                         ].join('\n');

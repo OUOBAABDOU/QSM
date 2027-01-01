@@ -19,6 +19,89 @@ class SharedStoreDocuments {
   };
   static const _partnerTypes = {'INTERNAL_DRIVER', 'EXTERNAL_CARRIER'};
 
+  static Future<void> applyConsignmentReturn(Transaction txn, Object? raw, {
+    required String operationId,
+    required String storeId,
+    required String actor,
+    required String acceptedAt,
+  }) async {
+    final returned = _map(raw, 'retour de consigne');
+    final existing = await txn.query('sale_consignment_returns',
+        where: 'operation_id = ?', whereArgs: [operationId], limit: 1);
+    if (existing.isNotEmpty) return;
+    final lineId = _text(returned, 'consignment_line_id', 64);
+    final saleId = _text(returned, 'sale_id', 64);
+    final quantity = _number(returned['quantity'], 'quantité retournée');
+    final amount = _minor(returned, 'amount_minor');
+    final reason = _text(returned, 'reason', 500);
+    final settlement = _text(returned, 'settlement', 16);
+    final method = returned['payment_method'] as String?;
+    final creditMinor = returned['credit_minor'] == null ? 0 : _minor(returned, 'credit_minor');
+    final writeoffMinor = returned['writeoff_minor'] == null ? 0 : _minor(returned, 'writeoff_minor');
+    if (quantity <= 0 || amount <= 0 || !{'cash', 'account'}.contains(settlement) ||
+        settlement == 'cash' && (method == null || !paymentMethods.containsKey(method)) ||
+        settlement == 'account' && creditMinor + writeoffMinor != amount) {
+      throw StateError('Le retour de consigne partagé est invalide.');
+    }
+    final lines = await txn.rawQuery('''
+      SELECT c.*, l.document_id, d.status, d.origin, d.customer_id
+      FROM sale_consignment_lines c
+      JOIN sales_document_lines l ON l.id = c.sale_line_id
+      JOIN sales_documents d ON d.id = l.document_id
+      WHERE c.id = ? AND l.document_id = ?
+    ''', [lineId, saleId]);
+    if (lines.isEmpty || lines.single['status'] != 'VALIDATED' ||
+        lines.single['origin'] != 'STORE') {
+      throw StateError('La vente de ce retour n’est pas encore synchronisée.');
+    }
+    final line = lines.single;
+    final sold = (line['units_sold'] as num).toDouble();
+    final previous = (line['units_returned'] as num).toDouble();
+    if (!quantity.isFinite || quantity - (sold - previous) > (sold - previous) * 1e-12) {
+      throw StateError('Le retour partagé dépasse les contenants vendus.');
+    }
+    final next = previous + quantity;
+    final original = line['amount_minor'] as int;
+    final expected = (original * next / sold).round() -
+        (original * previous / sold).round();
+    if (expected != amount) throw StateError('Le montant du retour de consigne est incohérent.');
+    if (settlement == 'account') {
+      final customerId = line['customer_id'] as String?;
+      if (customerId == null) throw StateError('Associe un client à la vente avant de créditer la consigne.');
+      for (final (entryId, entryAmount, description) in [
+        (returned['credit_entry_id'] as String?, creditMinor, 'Consigne rendue · crédit'),
+        (returned['writeoff_entry_id'] as String?, writeoffMinor, 'Consigne déduite · impayé'),
+      ]) {
+        if (entryAmount <= 0) continue;
+        if (entryId == null) throw StateError('Une écriture du compte client est absente.');
+        await txn.insert('qsm_store_customer_entries', {
+          'id': entryId,
+          'customer_id': customerId,
+          'description': description,
+          'signed_minor': -entryAmount,
+          'recorded_at': acceptedAt,
+          'sale_id': saleId,
+        });
+      }
+    }
+    await txn.update('sale_consignment_lines', {'units_returned': next},
+        where: 'id = ?', whereArgs: [lineId]);
+    await txn.insert('sale_consignment_returns', {
+      'id': operationId,
+      'consignment_line_id': lineId,
+      'quantity': quantity,
+      'amount_minor': amount,
+      'settlement': settlement,
+      'credit_minor': creditMinor,
+      'writeoff_minor': writeoffMinor,
+      'reason': reason,
+      'operation_id': operationId,
+      'store_id': storeId,
+      'created_by': actor,
+      'created_at': acceptedAt,
+    });
+  }
+
   /// Builds the shareable snapshot of a validated SALE document, or null when
   /// the document is not shareable (draft, quote or missing store links).
   static Future<_Row?> saleDocumentSnapshot(
@@ -54,8 +137,11 @@ class SharedStoreDocuments {
       SELECT sl.id, p.server_id AS product_id, sl.quantity, sl.unit_price,
         sl.discount_rate, sl.tax_rate, sl.line_subtotal, sl.line_discount,
         sl.line_tax, sl.line_total, sl.entered_unit, sl.entered_quantity,
-        sl.entered_unit_price, sl.stock_factor, sl.unit_cost_at_sale
+        sl.entered_unit_price, sl.stock_factor, sl.unit_cost_at_sale,
+        c.id AS consignment_id, c.unit_name AS consignment_unit_name,
+        c.units_sold AS consignment_units_sold, c.amount_minor AS consignment_amount_minor
       FROM sales_document_lines sl JOIN products p ON p.id = sl.product_id
+      LEFT JOIN sale_consignment_lines c ON c.sale_line_id = sl.id
       WHERE sl.document_id = ? ORDER BY sl.rowid
     ''', [saleId]);
     if (lines.isEmpty) return null;
@@ -75,6 +161,7 @@ class SharedStoreDocuments {
       'discount_total_minor': amountInMinorUnits(doc['discount_total'] as num),
       'tax_total_minor': amountInMinorUnits(doc['tax_total'] as num),
       'grand_total_minor': amountInMinorUnits(doc['grand_total'] as num),
+      'consignment_total_minor': amountInMinorUnits(doc['consignment_total'] as num? ?? 0),
       'notes': doc['notes'],
       'created_by': doc['created_by'],
       'validated_at': doc['validated_at'],
@@ -105,6 +192,10 @@ class SharedStoreDocuments {
             'unit_cost_minor_at_sale': line['unit_cost_at_sale'] == null
                 ? null
                 : amountInMinorUnits(line['unit_cost_at_sale'] as num),
+            'consignment_id': line['consignment_id'],
+            'consignment_unit_name': line['consignment_unit_name'],
+            'consignment_units_sold': line['consignment_units_sold'],
+            'consignment_amount_minor': line['consignment_amount_minor'],
           }
       ],
     };
@@ -138,7 +229,8 @@ class SharedStoreDocuments {
     final discount = _minor(doc, 'discount_total_minor');
     final tax = _minor(doc, 'tax_total_minor');
     final grand = _minor(doc, 'grand_total_minor');
-    if (grand != subtotal - discount + tax) {
+    final consignment = _optionalMinor(doc['consignment_total_minor']) ?? 0;
+    if (grand != subtotal - discount + tax + consignment) {
       throw StateError('Le total de la vente partagée est incohérent.');
     }
     final location =
@@ -149,19 +241,20 @@ class SharedStoreDocuments {
       throw StateError('La vente partagée ne contient aucune ligne.');
     }
     final prepared = <_Row>[];
-    var sumSubtotal = 0, sumDiscount = 0, sumTax = 0, sumTotal = 0;
+    var sumSubtotal = 0, sumDiscount = 0, sumTax = 0, sumTotal = 0, sumConsignment = 0;
     for (final line in lines) {
       final entry = await _saleLine(txn, line);
       sumSubtotal += entry['line_subtotal_minor'] as int;
       sumDiscount += entry['line_discount_minor'] as int;
       sumTax += entry['line_tax_minor'] as int;
       sumTotal += entry['line_total_minor'] as int;
+      sumConsignment += entry['consignment_amount_minor'] as int;
       prepared.add(entry);
     }
     if (sumSubtotal != subtotal ||
         sumDiscount != discount ||
         sumTax != tax ||
-        sumTotal != grand) {
+        sumTotal + sumConsignment != grand || sumConsignment != consignment) {
       throw StateError('Les lignes de la vente partagée sont incohérentes.');
     }
 
@@ -174,6 +267,13 @@ class SharedStoreDocuments {
         throw StateError(
             'Le document de vente partagé diffère du document local.');
       }
+      await txn.update('sales_documents', {
+        'subtotal': subtotal / 100,
+        'discount_total': discount / 100,
+        'tax_total': tax / 100,
+        'grand_total': grand / 100,
+        'consignment_total': consignment / 100,
+      }, where: 'id = ?', whereArgs: [id]);
       await _completeLines(txn, id, prepared);
       return;
     }
@@ -202,6 +302,7 @@ class SharedStoreDocuments {
       'discount_total': discount / 100,
       'tax_total': tax / 100,
       'grand_total': grand / 100,
+      'consignment_total': consignment / 100,
       'notes': _optional(doc, 'notes', 2000),
       'created_by': _optional(doc, 'created_by', 120) ?? actor,
       'validated_at': _optional(doc, 'validated_at', 40),
@@ -233,6 +334,7 @@ class SharedStoreDocuments {
             ? null
             : (line['unit_cost_minor_at_sale'] as int) / 100,
       });
+      await _insertConsignmentLine(txn, line);
     }
   }
 
@@ -358,6 +460,11 @@ class SharedStoreDocuments {
       'stock_factor': factor,
       'unit_cost_minor_at_sale':
           _optionalMinor(line, 'unit_cost_minor_at_sale'),
+      'consignment_id': _optional(line, 'consignment_id', 64),
+      'consignment_unit_name': _optional(line, 'consignment_unit_name', 100),
+      'consignment_units_sold': _optionalNumber(line['consignment_units_sold']),
+      'consignment_amount_minor':
+          _optionalMinor(line['consignment_amount_minor']) ?? 0,
     };
   }
 
@@ -391,12 +498,37 @@ class SharedStoreDocuments {
               ? null
               : (line['unit_cost_minor_at_sale'] as int) / 100,
         });
-        continue;
-      }
-      if (found['product_id'] != line['product_id']) {
+      } else if (found['product_id'] != line['product_id']) {
         throw StateError('Une ligne de la vente partagée diffère du local.');
       }
+      await _insertConsignmentLine(txn, line);
     }
+  }
+
+  static Future<void> _insertConsignmentLine(Transaction txn, _Row line) async {
+    final amount = line['consignment_amount_minor'] as int? ?? 0;
+    if (amount <= 0) return;
+    final saleLineId = line['id'] as String;
+    final existing = await txn.query('sale_consignment_lines',
+        columns: ['id'],
+        where: 'sale_line_id = ?',
+        whereArgs: [saleLineId],
+        limit: 1);
+    if (existing.isNotEmpty) return;
+    final unitName = line['consignment_unit_name'] as String?;
+    final unitsSold = line['consignment_units_sold'] as num?;
+    final consignmentId = line['consignment_id'] as String?;
+    if (unitName == null || unitName.isEmpty || unitsSold == null ||
+        unitsSold <= 0 || consignmentId == null) {
+      throw StateError('La consigne d’une ligne partagée est incomplète.');
+    }
+    await txn.insert('sale_consignment_lines', {
+      'id': consignmentId,
+      'sale_line_id': saleLineId,
+      'unit_name': unitName,
+      'units_sold': unitsSold,
+      'amount_minor': amount,
+    });
   }
 
   static Future<String?> _partner(Transaction txn, Object? raw) async {

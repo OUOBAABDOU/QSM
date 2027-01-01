@@ -1,6 +1,7 @@
 import 'dart:convert';
-import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:csv/csv.dart';
 
@@ -122,21 +123,29 @@ class _AuditLogScreenState extends State<AuditLogScreen> {
             initial: fromDateStr),
         workflowText('Date de fin (YYYY-MM-DD)', (value) => toDateStr = value,
             initial: toDateStr),
-        workflowText('Limite de résultats', (value) => limit = int.tryParse(value) ?? 200,
+        workflowText('Limite de résultats', (value) => limit = int.tryParse(value) ?? 0,
             initial: _limit.toString()),
       ],
       () async {
-        DateTime? fromDate;
-        DateTime? toDate;
-        if (fromDateStr.isNotEmpty) {
-          try {
-            fromDate = DateTime.parse(fromDateStr);
-          } catch (_) {}
+        if (limit < 1 || limit > 5000) {
+          throw ArgumentError('La limite doit être comprise entre 1 et 5 000.');
         }
-        if (toDateStr.isNotEmpty) {
-          try {
-            toDate = DateTime.parse(toDateStr);
-          } catch (_) {}
+        DateTime? parseDate(String value, String label) {
+          if (value.isEmpty) return null;
+          final date = DateTime.tryParse(value);
+          if (date == null ||
+              !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value) ||
+              DateUtils.dateOnly(date).toIso8601String().substring(0, 10) !=
+                  value) {
+            throw ArgumentError('Saisir une date $label au format AAAA-MM-JJ.');
+          }
+          return DateUtils.dateOnly(date);
+        }
+
+        final fromDate = parseDate(fromDateStr, 'de début');
+        final toDate = parseDate(toDateStr, 'de fin');
+        if (fromDate != null && toDate != null && fromDate.isAfter(toDate)) {
+          throw ArgumentError('La date de début doit précéder la date de fin.');
         }
         setState(() {
           _selectedUserId = userId;
@@ -250,18 +259,14 @@ class _AuditLogScreenState extends State<AuditLogScreen> {
   }
 
   Future<void> _saveFile(BuildContext context, String filename, String content) async {
-    if (Platform.isAndroid) {
-      final directory = await Directory('/storage/emulated/0/Download').create(recursive: true);
-      final file = File('${directory.path}/$filename');
-      await file.writeAsString(content);
+    final saved = await FilePicker.saveFile(
+      fileName: filename,
+      mimeType: filename.endsWith('.csv') ? 'text/csv' : 'application/json',
+      bytes: Uint8List.fromList(utf8.encode(content)),
+    );
+    if (saved != null && context.mounted) {
       workflowDetails(context, 'Export réussi', [
-        Text('Fichier sauvegardé: ${file.path}'),
-      ]);
-    } else {
-      workflowDetails(context, 'Export', [
-        Text(filename),
-        const Text('(Contenu non sauvegardé sur cette plateforme)'),
-        SelectableText(content.substring(0, content.length > 500 ? 500 : content.length)),
+        Text('Fichier sauvegardé : $saved'),
       ]);
     }
   }

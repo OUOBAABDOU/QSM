@@ -20,6 +20,7 @@ class SharedCreditSubmissions {
     required String register,
     required List<MobileRow> tenders,
     required MobileStoreScope scope,
+    Map<String, Object?>? consignmentCreditApplication,
     String? dueOn,
   }) async {
     final id = document['id'] as String;
@@ -45,7 +46,7 @@ class SharedCreditSubmissions {
         txn, document, actor.userId, register, tenders.map(_wire).toList(), {
       'customer_id': storeId,
       'due_on': dueOn,
-    });
+    }, consignmentCreditApplication: consignmentCreditApplication);
     await _record(txn, id, cashSession, customerId, actor.userId, tenders,
         dueOn: dueOn);
     if (scope == MobileStoreScope.host) await _confirmOnHost(txn, actor, id);
@@ -153,11 +154,16 @@ class SharedCreditSubmissions {
             .single;
         final paid = tenders.fold<int>(
             0, (sum, tender) => sum + (tender['amount_minor'] as int));
+        final consignmentApplied = (await txn.rawQuery('''
+          SELECT COALESCE(SUM(signed_minor),0) AS amount
+          FROM qsm_store_customer_entries
+          WHERE sale_id = ? AND description = 'Crédit consigne utilisé'
+        ''', [id])).single['amount'] as int;
         await txn.insert('qsm_store_credits', {
           'id': id,
           'customer_id': submission['customer_id'],
           'reference': reference,
-          'opened_minor': amountInMinorUnits(sale['grand_total'] as num) - paid,
+          'opened_minor': amountInMinorUnits(sale['grand_total'] as num) - paid - consignmentApplied,
           'issued_at': acceptedAt,
           'due_on': submission['due_on'],
         });

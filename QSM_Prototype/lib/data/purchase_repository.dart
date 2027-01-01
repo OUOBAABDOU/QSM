@@ -75,6 +75,19 @@ class PurchaseRepository {
     );
   }
 
+  Future<List<Map<String, Object?>>> allSuppliers({String? search}) async {
+    if (search == null || search.trim().isEmpty) {
+      return db.query('suppliers', orderBy: 'active DESC, name COLLATE NOCASE');
+    }
+    final value = '%${search.trim()}%';
+    return db.query(
+      'suppliers',
+      where: 'name LIKE ? OR code LIKE ? OR phone LIKE ?',
+      whereArgs: [value, value, value],
+      orderBy: 'active DESC, name COLLATE NOCASE',
+    );
+  }
+
   Future<void> updateSupplier(String id, Map<String, Object?> values) async {
     const allowed = {
       'code',

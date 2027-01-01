@@ -3,6 +3,7 @@ import 'package:uuid/uuid.dart';
 
 import '../core/format/qsm_money_formatter.dart';
 import '../core/network/qsm_api_client.dart';
+import '../data/currency_settings.dart';
 import '../data/security_repository.dart';
 import '../data/store_device_repository.dart';
 import '../data/store_offline_migration.dart';
@@ -186,6 +187,8 @@ class _StoreControlScreenState extends State<StoreControlScreen> {
   }
 
   Future<void> _details(_Row conflict, Map<String, _Row> balances) async {
+    final currencyCode =
+        await configuredCurrencyCode(widget.session.repository.db);
     final evidence = storeObject(conflict['evidence']);
     final movements = _rows(evidence['stock'] ?? const []);
     final payments = _rows(evidence['payments'] ?? const []);
@@ -207,7 +210,7 @@ class _StoreControlScreenState extends State<StoreControlScreen> {
         Text('${movements.length} mouvements affichés sur $count'),
       for (final payment in payments)
         if (payment['amount_minor'] case final int amount)
-          Text('Encaissement de ${QsmMoneyFormatter.formatMinor(amount)}'),
+          Text('Encaissement de ${QsmMoneyFormatter.formatMinor(amount, currencyCode: currencyCode)}'),
       if (evidence['payment_count'] case final int count)
         Text('${payments.length} encaissements affichés sur $count'),
       if (conflict['decision'] != null)

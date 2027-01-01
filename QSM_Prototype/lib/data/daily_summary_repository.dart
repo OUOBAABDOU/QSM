@@ -1,8 +1,9 @@
-import 'dart:convert';
-
 import 'cash_repository.dart';
+import 'currency_settings.dart';
 import 'security_repository.dart';
 import 'stock_repository.dart';
+import 'stock_traceability.dart';
+import 'supplier_billing_repository.dart';
 
 class DailySummary {
   const DailySummary({
@@ -15,19 +16,23 @@ class DailySummary {
     this.expensesMinor,
     this.cashBalanceMinor,
     this.stockAlertCount,
+    this.expiryAlertCount,
     this.estimatedMarginMinor,
     this.missingCostLines,
     this.personalExpensesMinor,
     this.stockValueMinor,
+    this.overdueCustomerCreditMinor,
+    this.overdueSupplierInvoiceMinor,
   });
 
   final DateTime date;
   final String currency;
   final int? salesMinor, saleCount, receivedMinor, refundMinor, expensesMinor;
-  final int? cashBalanceMinor, stockAlertCount;
+  final int? cashBalanceMinor, stockAlertCount, expiryAlertCount;
   final int? estimatedMarginMinor, missingCostLines;
   final int? personalExpensesMinor;
   final int? stockValueMinor;
+  final int? overdueCustomerCreditMinor, overdueSupplierInvoiceMinor;
 }
 
 class DailySummaryRepository {
@@ -38,21 +43,17 @@ class DailySummaryRepository {
     await session.repository.requireActive(session);
     final date = _localDate(day ?? DateTime.now());
     final db = session.repository.db;
-    final identity = await db.query('qsm_settings',
-        where: 'key = ?', whereArgs: ['commercial_document_identity']);
-    final currency = identity.isEmpty
-        ? 'XOF'
-        : (jsonDecode(identity.single['value'] as String) as Map)['currency']
-                as String? ??
-            'XOF';
+    final currency = await configuredCurrencyCode(db);
     int? sales, count, received, refunds, expenses, cashBalance, stockAlerts;
+    int? expiryAlerts;
     int? margin, missingCosts;
     int? personalExpenses;
     int? stockValue;
+    int? overdueCustomerCredit, overdueSupplierInvoice;
     if (session.can('sales.read')) {
       await session.check('sales.read');
       final row = (await db.rawQuery('''
-        SELECT COUNT(*) AS count, COALESCE(SUM(CAST(ROUND(grand_total * 100) AS INTEGER)), 0) AS total
+        SELECT COUNT(*) AS count, COALESCE(SUM(CAST(ROUND((grand_total - consignment_total) * 100) AS INTEGER)), 0) AS total
         FROM sales_documents WHERE document_type = 'SALE' AND status = 'VALIDATED'
           AND substr(COALESCE(validated_at, document_date), 1, 10) = ?
       ''', [date])).single;
@@ -82,6 +83,25 @@ class DailySummaryRepository {
         final netMargin =
             (saleMargin['margin'] as num) - (returnMargin['margin'] as num);
         margin = (netMargin * 100).round();
+      }
+      if (date == _localDate(DateTime.now())) {
+        final receivables = await CashRepository(db).receivableSales();
+        overdueCustomerCredit = receivables.fold<int>(0, (total, row) {
+          final due = row['due_on'] as String?;
+          final remaining = row['remaining_minor'] as int;
+          return due != null && due <= date && remaining > 0
+              ? total + remaining
+              : total;
+        });
+        final invoices = await SupplierBillingRepository(db).invoices();
+        overdueSupplierInvoice = invoices.fold<int>(0, (total, row) {
+          final due = row['due_date'] as String?;
+          final remaining = row['remaining_minor'] as int;
+          return row['status'] != 'CANCELLED' &&
+                  due != null && due <= date && remaining > 0
+              ? total + remaining
+              : total;
+        });
       }
     }
     if (session.can('cash.manage')) {
@@ -124,6 +144,7 @@ class DailySummaryRepository {
           .where((row) =>
               (row['available_quantity'] as num) <= (row['min_stock'] as num))
           .length;
+      expiryAlerts = (await StockTraceability(session).expiries()).length;
       if (session.can('reports.financial.read')) {
         await session.check('reports.financial.read');
         final costs = await db.query('products',
@@ -151,10 +172,13 @@ class DailySummaryRepository {
         expensesMinor: expenses,
         cashBalanceMinor: cashBalance,
         stockAlertCount: stockAlerts,
+        expiryAlertCount: expiryAlerts,
         estimatedMarginMinor: margin,
         missingCostLines: missingCosts,
         personalExpensesMinor: personalExpenses,
-        stockValueMinor: stockValue);
+        stockValueMinor: stockValue,
+        overdueCustomerCreditMinor: overdueCustomerCredit,
+        overdueSupplierInvoiceMinor: overdueSupplierInvoice);
   }
 }
 

@@ -84,9 +84,13 @@ class CommercialDocumentRepository {
           );
         }
         final contents = switch (kind) {
-          CommercialDocumentKind.invoice => await _invoice(txn, source),
+          CommercialDocumentKind.invoice =>
+            await _invoice(txn, source, issuer.currency),
           CommercialDocumentKind.receipt => await _receipt(txn, source),
-          CommercialDocumentKind.creditNote => await _creditNote(txn, source),
+          CommercialDocumentKind.creditNote =>
+            await _creditNote(txn, source, issuer.currency),
+          CommercialDocumentKind.consignmentReturn =>
+            await _consignmentReturn(txn, source, issuer.currency),
         };
         final last = await txn.query('commercial_document_sequences',
             columns: ['last_issued'],
@@ -130,7 +134,8 @@ class CommercialDocumentRepository {
         jsonDecode(rows.single['value'] as String) as Map<String, dynamic>);
   }
 
-  Future<_DocumentContents> _invoice(DatabaseExecutor db, String id) async {
+  Future<_DocumentContents> _invoice(
+      DatabaseExecutor db, String id, String currency) async {
     final sales = await db.rawQuery('''
       SELECT d.*, c.name AS customer, c.address, c.tax_number
       FROM sales_documents d LEFT JOIN customers c ON c.id = d.customer_id
@@ -145,6 +150,10 @@ class CommercialDocumentRepository {
     ''', [id]);
     if (lines.isEmpty)
       throw StateError('La vente doit contenir au moins un article.');
+    final accountCredit = (await db.rawQuery('''
+      SELECT COALESCE(SUM(amount_minor),0) AS amount FROM consignment_account_entries
+      WHERE sale_id = ? AND entry_type = 'apply'
+    ''', [id])).single['amount'] as int;
     return (
       fields: {
         'Vente': sale['document_number'] as String,
@@ -170,17 +179,19 @@ class CommercialDocumentRepository {
           [
             "${line['sku']} - ${line['name']}",
             "${_quantity(line['entered_quantity'] ?? line['quantity'])} ${line['entered_unit'] ?? line['unit']}",
-            formatAmount(
-                _minor(line['entered_unit_price'] ?? line['unit_price'])),
+            '${formatAmount(_minor(line['entered_unit_price'] ?? line['unit_price']))} $currency',
             '${_quantity(line['discount_rate'])} %',
             '${_quantity(line['tax_rate'])} %',
-            formatAmount(_minor(line['line_total'])),
+            '${formatAmount(_minor(line['line_total']))} $currency',
           ],
       ],
       totals: {
         'Sous-total': _minor(sale['subtotal']),
         'Remises': _minor(sale['discount_total']),
         'Taxes': _minor(sale['tax_total']),
+        if (_minor(sale['consignment_total']) > 0)
+          'Consignes contenants': _minor(sale['consignment_total']),
+        if (accountCredit > 0) 'Crédit consigne appliqué': -accountCredit,
         'Total': _minor(sale['grand_total']),
       },
     );
@@ -218,7 +229,8 @@ class CommercialDocumentRepository {
     );
   }
 
-  Future<_DocumentContents> _creditNote(DatabaseExecutor db, String id) async {
+  Future<_DocumentContents> _creditNote(
+      DatabaseExecutor db, String id, String currency) async {
     final returns = await db.rawQuery('''
       SELECT r.*, d.document_number AS sale_number, c.name AS customer,
         p.name, p.sku, p.unit, issued.sequence AS invoice_sequence
@@ -248,13 +260,71 @@ class CommercialDocumentRepository {
         [
           "${returned['sku']} - ${returned['name']}",
           "${_quantity(returned['quantity'])} ${returned['unit']}",
-          formatAmount(returned['credit_minor'] as int),
+          '${formatAmount(returned['credit_minor'] as int)} $currency',
         ],
       ],
       totals: {
         'Montant de l’avoir': returned['credit_minor'] as int,
         'Remboursé': returned['refund_minor'] as int,
       },
+    );
+  }
+
+  Future<_DocumentContents> _consignmentReturn(
+      DatabaseExecutor db, String id, String currency) async {
+    final rows = await db.rawQuery('''
+      SELECT r.*, c.unit_name, d.document_number AS sale_number,
+        customer.name AS customer, p.name AS product_name, p.sku,
+        t.payment_method
+      FROM sale_consignment_returns r
+      JOIN sale_consignment_lines c ON c.id = r.consignment_line_id
+      JOIN sales_document_lines l ON l.id = c.sale_line_id
+      JOIN sales_documents d ON d.id = l.document_id
+      JOIN products p ON p.id = l.product_id
+      LEFT JOIN customers customer ON customer.id = d.customer_id
+      LEFT JOIN cash_transactions t ON t.id = r.cash_transaction_id
+      WHERE r.id = ?
+    ''', [id]);
+    if (rows.isEmpty) {
+      throw StateError('Choisir un retour de consigne enregistré.');
+    }
+    final returned = rows.single;
+    final creditMinor = returned['credit_minor'] as int? ?? 0;
+    final writeoffMinor = returned['writeoff_minor'] as int? ?? 0;
+    final settlement = switch (returned['settlement']) {
+      'cash' => 'Remboursé en argent',
+      'account' when creditMinor > 0 && writeoffMinor > 0 =>
+        'Crédit client et dette déduite',
+      'account' when writeoffMinor > 0 => 'Dette déduite',
+      'account' when creditMinor > 0 => 'Crédit client',
+      'account' => 'Retour au compte client',
+      'writeoff' => 'Déduit du solde impayé',
+      _ => 'Retour de consigne',
+    };
+    return (
+      fields: {
+        'Date du retour': _date(returned['created_at']),
+        'Vente': returned['sale_number'] as String,
+        'Client': returned['customer'] as String? ?? 'Client de passage',
+        'Contenant': '${returned['sku']} · ${returned['product_name']} · ${returned['unit_name']}',
+        'Règlement': settlement,
+        if (returned['payment_method'] case final String method)
+          'Moyen de remboursement': paymentMethods[method] ?? method,
+        if (creditMinor > 0)
+          'Crédit client créé': '${formatAmount(creditMinor)} $currency',
+        if (writeoffMinor > 0)
+          'Dette déduite': '${formatAmount(writeoffMinor)} $currency',
+        'Motif': returned['reason'] as String,
+      },
+      columns: ['Contenant', 'Quantité rendue', 'Montant'],
+      lines: [
+        [
+          '${returned['product_name']} · ${returned['unit_name']}',
+          _quantity(returned['quantity']),
+          '${formatAmount(returned['amount_minor'] as int)} $currency',
+        ],
+      ],
+      totals: {'Montant du retour': returned['amount_minor'] as int},
     );
   }
 

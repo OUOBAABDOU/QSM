@@ -10,4 +10,5 @@ Quincaillerie Stock Manager est une application Flutter pour Android et Windows.
 - [Cahier des charges de la bêta personnalisable](docs/CAHIER_DES_CHARGES_BETA_QSM_PERSONNALISABLE.md)
 - [Décision proposée pour conserver FastAPI](docs/DECISION_ARCHITECTURE_API.md)
 - [Guide d’utilisation de QSM 1.6 (PDF)](QSM_Prototype/output/pdf/Guide_QSM_1.6.pdf)
-- [Installateur Android de QSM 1.12 (APK)](QSM_Prototype/output/android/QSM_1.12_Android.apk)
+- [QSM 1.14.0 pour Android arm64 (APK de test)](output/android/QSM_1_14_0_30_essai_android_arm64_debug.apk)
+- [QSM 1.14.0 pour Windows (ZIP de test)](output/windows/QSM_1_14_0_30_windows_debug.zip)
