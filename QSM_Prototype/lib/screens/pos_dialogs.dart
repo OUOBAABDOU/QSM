@@ -46,11 +46,11 @@ class PosDialogs {
         context,
         'Ouvrir une caisse pour cette vente',
         [
-          Text('Vente ${document['document_number']}'),
+          Text('Vente ${document['document_number']} · montants en $currencyCode'),
           workflowSelect(
               'Caisse', registerOptions, (value) => register = value!,
               initial: register),
-          workflowMoney('Fond de caisse ($currencyCode)', (value) => openingAmount = value,
+          workflowMoney('Fond de caisse', (value) => openingAmount = value,
               initial: 0),
         ],
         () async {
