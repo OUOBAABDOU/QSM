@@ -485,7 +485,8 @@ void main() {
     await tester.pumpAndSettle();
     await _tap(tester, find.text('Paiement libre').hitTestable());
     await tester.pumpAndSettle();
-    await _tap(tester, find.text('$saleNumber · reste 15,50').hitTestable());
+    await _tap(
+        tester, find.textContaining('$saleNumber · reste 15,50').hitTestable());
     await tester.pumpAndSettle();
     await _type(tester, 'Montant encaissé', '15,50');
     await _tap(tester, find.text('Enregistrer'));

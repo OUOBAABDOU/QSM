@@ -122,11 +122,10 @@ class CashScreen extends StatelessWidget {
     var register = options.keys.first;
     var opening = 0;
     if (await workflowForm(context, 'Ouvrir une session', [
-      Text('Montants en $currencyCode'),
       workflowSelect('Caisse', options, (value) => register = value!,
           initial: register),
       workflowMoney('Fond de caisse', (value) => opening = value,
-          initial: 0),
+          initial: 0, suffix: currencyCode),
     ], () async {
       await cash.openSession(
           cashRegisterId: register,
@@ -297,8 +296,8 @@ class _SessionScreen extends StatelessWidget {
         workflowSelect('Client pour un paiement libre', customerOptions,
             (value) => customer = value,
             emptyLabel: 'Aucun client'),
-        workflowMoney('Montant encaissé ($currencyCode)', (value) => amount = value,
-            positive: true),
+        workflowMoney('Montant encaissé', (value) => amount = value,
+            positive: true, suffix: currencyCode),
         workflowSelect(
             'Mode de paiement', paymentMethods, (value) => method = value!,
             initial: method),

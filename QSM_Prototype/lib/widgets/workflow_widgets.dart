@@ -239,11 +239,12 @@ Widget workflowMoney(
   ValueChanged<int> save, {
   int? initial,
   bool positive = false,
+  String? suffix,
 }) {
   return TextFormField(
     initialValue: initial == null ? null : formatAmount(initial),
     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-    decoration: InputDecoration(labelText: label),
+    decoration: InputDecoration(labelText: label, suffixText: suffix),
     validator: (value) {
       final minor = parseMinorAmount(value);
       return minor == null || (positive && minor == 0)
