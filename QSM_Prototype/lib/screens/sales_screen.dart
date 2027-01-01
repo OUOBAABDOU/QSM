@@ -1638,7 +1638,7 @@ class _SalesScreenState extends State<SalesScreen> {
           doc['credit_state'] == null &&
           (session?.can('sales.create') ?? true) &&
           (isSale || data.locations.isNotEmpty);
-      final canRemoveTableLines = canAct && serviceTable.isNotEmpty;
+      final canRemoveTableLines = canAct && serviceTable?.isNotEmpty == true;
       final otherOpenTables = data.documents
           .where((row) =>
               row['id'] != id &&
@@ -1658,7 +1658,7 @@ class _SalesScreenState extends State<SalesScreen> {
           doc['status'] == 'VALIDATED' &&
           session != null &&
           session.can('documents.issue');
-      final canReceipt = canIssue && (session?.can('cash.manage') ?? false);
+      final canReceipt = canIssue && session.can('cash.manage');
       final act = await showDialog<String>(
         context: context,
         builder: (dialog) => AlertDialog(
